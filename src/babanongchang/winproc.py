@@ -1,4 +1,4 @@
-"""Hide console windows created by tools launched from the desktop app."""
+"""Hide console windows created by child tools on Windows."""
 
 from __future__ import annotations
 

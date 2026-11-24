@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>芭芭农场作业台</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f2f5f0;
+      --panel: #fff;
+      --ink: #17251f;
+      --muted: #627068;
+      --green: #176b4d;
+      --green-dark: #0f4d38;
+      --rice: #d7a72f;
+      --danger: #a43d32;
+      --line: #d5ddd7;
+      --log: #17251f;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-width: 1080px;
+      background: var(--bg);
+      color: var(--ink);
+      font: 15px/1.45 "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      gap: 24px;
+      min-height: 92px;
+      padding: 16px 28px;
+      background: var(--green-dark);
+      color: white;
+    }
+    header h1 { margin: 0; font-size: 26px; }
+    header p { margin: 4px 0 0; color: #d8e9e1; }
+    .status { text-align: right; }
+    .status strong { display: block; font-size: 18px; }
+    .status span { color: #d8e9e1; }
+    main {
+      display: grid;
+      grid-template-columns: 300px 220px minmax(0, 1fr);
+      gap: 14px;
+      height: calc(100vh - 92px);
+      padding: 18px 20px;
+    }
+    .panel {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      padding: 14px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    h2 { margin: 0; font-size: 16px; }
+    button, select, input[type="text"] {
+      font: inherit;
+      color: var(--ink);
+    }
+    button {
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--panel);
+      padding: 8px 12px;
+      cursor: pointer;
+    }
+    button:disabled { cursor: default; color: #8b938e; background: #f4f4f0; }
+    button.feature, button.device { width: 100%; text-align: left; }
+    button.selected { background: #dcebe3; color: var(--green-dark); border-color: #b7d2c6; }
+    button.start { background: var(--rice); border-color: #c49622; font-weight: 700; }
+    button.stop { background: #eadbd8; color: var(--danger); border-color: #e0c4c0; }
+    button.primary { background: var(--green); color: white; border-color: var(--green-dark); }
+    .list { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; overflow: auto; }
+    .work { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .card { padding: 16px 18px; }
+    .muted { color: var(--muted); }
+    form.fields { display: flex; flex-direction: column; gap: 8px; overflow: auto; }
+    label.field { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 10px; align-items: center; }
+    input[type="text"], select { width: 100%; padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; }
+    .hint { margin: 2px 0 0; font-size: 13px; }
+    .actions { display: flex; gap: 10px; }
+    .log-panel { display: flex; flex-direction: column; min-height: 180px; flex: 1; }
+    progress { width: 100%; height: 14px; accent-color: var(--green); }
+    progress.stopped { accent-color: var(--rice); }
+    pre {
+      flex: 1;
+      min-height: 140px;
+      margin: 8px 0 0;
+      overflow: auto;
+      white-space: pre-wrap;
+      background: var(--log);
+      color: #e7efea;
+      border-radius: 6px;
+      padding: 12px;
+      font: 13px/1.45 ui-monospace, "SFMono-Regular", Consolas, monospace;
+    }
+    .banner {
+      display: none;
+      margin: 0 20px;
+      padding: 10px 12px;
+      background: #eadbd8;
+      color: var(--danger);
+      border-radius: 6px;
+    }
+    dialog {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 20px;
+      color: var(--ink);
+    }
+    dialog::backdrop { background: rgb(23 37 31 / 35%); }
+    dialog .grid { display: grid; gap: 8px; margin: 12px 0; }
+    dialog menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>芭芭农场作业台</h1>
+      <p>选择一台设备开始作业；其他设备可以同时运行。</p>
+    </div>
+    <div class="status">
+      <strong id="status-title">检测设备</strong>
+      <span id="status-detail">正在读取 ADB 设备…</span>
+    </div>
+  </header>
+  <p id="banner" class="banner"></p>
+  <main>
+    <section class="panel">
+      <div class="row">
+        <h2>设备</h2>
+        <button id="refresh" type="button">刷新</button>
+      </div>
+      <div id="devices" class="list"></div>
+    </section>
+    <nav class="panel">
+      <h2>本次作业</h2>
+      <div id="features" class="list"></div>
+      <button id="open-ocr" type="button">OCR 配置</button>
+    </nav>
+    <section class="work">
+      <div class="panel card">
+        <div class="row">
+          <div>
+            <h2 id="feature-title"></h2>
+            <p id="feature-description" class="muted"></p>
+          </div>
+          <div class="actions">
+            <button id="advanced" type="button">显示高级参数</button>
+            <button id="reset" type="button">恢复默认值</button>
+          </div>
+        </div>
+      </div>
+      <form id="fields" class="panel fields"></form>
+      <div class="actions">
+        <button id="start" class="start" type="button" disabled>开始作业</button>
+        <button id="stop" class="stop" type="button" disabled>停止</button>
+      </div>
+      <section class="panel log-panel">
+        <div id="progress-wrap" hidden>
+          <strong id="progress-text"></strong>
+          <progress id="progress" max="1" value="0"></progress>
+        </div>
+        <div class="row">
+          <h2 id="log-title">本次运行日志</h2>
+          <div class="actions">
+            <label><input id="log-enabled" type="checkbox"> 记录日志</label>
+            <button id="copy-log" type="button">复制日志</button>
+          </div>
+        </div>
+        <p id="log-hint" class="hint muted"></p>
+        <pre id="log"></pre>
+      </section>
+    </section>
+  </main>
+  <dialog id="ocr-dialog">
+    <form method="dialog">
+      <h2>OCR 配置</h2>
+      <div class="grid">
+        <label>截图间隔（毫秒）<input id="ocr-interval" type="text"></label>
+        <label>识别超时（毫秒）<input id="ocr-timeout" type="text"></label>
+        <p id="ocr-path" class="muted"></p>
+        <p class="muted">正在运行的任务不会改变；下一次开始的设备会使用这份配置。</p>
+      </div>
+      <menu>
+        <button value="cancel" type="submit">取消</button>
+        <button id="save-ocr" class="primary" value="save" type="submit">保存配置</button>
+      </menu>
+    </form>
+  </dialog>
+  <script>
+    const state = {
+      schema: null,
+      feature: "all",
+      values: {},
+      advanced: false,
+      selected: null,
+      devices: [],
+      logs: {},
+      logSeq: 0,
+      logEnabled: false,
+      answering: false,
+      answeredForce: new Map(),
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function showError(message) {
+      const banner = $("banner");
+      banner.textContent = message;
+      banner.style.display = message ? "block" : "none";
+    }
+
+    async function api(url, options) {
+      const response = await fetch(url, {
+        headers: { "Content-Type": "application/json" },
+        ...options,
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const error = new Error(payload.error || "请求失败");
+        error.code = payload.code || "";
+        throw error;
+      }
+      return payload;
+    }
+
+    function currentFeature() {
+      return state.schema.features.find((item) => item.key === state.feature);
+    }
+
+    function collectValues() {
+      const feature = currentFeature();
+      const values = { ...state.values[state.feature] };
+      for (const field of feature.fields) {
+        const input = document.querySelector(`[data-key="${field.key}"]`);
+        if (!input) continue;
+        values[field.key] = field.kind === "bool" ? input.checked : input.value;
+      }
+      state.values[state.feature] = values;
+      return values;
+    }
+
+    function renderFeatures() {
+      const list = $("features");
+      list.replaceChildren();
+      for (const feature of state.schema.features) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = feature.key === state.feature ? "feature selected" : "feature";
+        button.textContent = feature.title;
+        button.addEventListener("click", () => selectFeature(feature.key));
+        list.append(button);
+      }
+    }
+
+    function selectFeature(key) {
+      collectValues();
+      state.feature = key;
+      state.advanced = false;
+      $("advanced").textContent = "显示高级参数";
+      renderFeatures();
+      renderFields();
+    }
+
+    function renderFields() {
+      const feature = currentFeature();
+      $("feature-title").textContent = feature.title;
+      $("feature-description").textContent = feature.description;
+      const hasAdvanced = feature.fields.some((field) => field.advanced);
+      $("advanced").hidden = !hasAdvanced;
+      const form = $("fields");
+      form.replaceChildren();
+      const values = state.values[feature.key];
+      const target = String(values.target || "").trim();
+      for (const field of feature.fields) {
+        const hidden = (!state.advanced && field.advanced) || (feature.key === "nlgj" && target && ["levels", "max_minutes"].includes(field.key));
+        const label = document.createElement("label");
+        label.className = "field";
+        label.hidden = hidden;
+        label.append(field.label);
+        let input;
+        if (field.kind === "bool") {
+          input = document.createElement("input");
+          input.type = "checkbox";
+          input.checked = values[field.key] === true;
+        } else if (field.kind === "choice") {
+          input = document.createElement("select");
+          for (const option of field.options) {
+            const item = document.createElement("option");
+            item.value = option;
+            item.textContent = option;
+            item.selected = option === String(values[field.key]);
+            input.append(item);
+          }
+        } else {
+          input = document.createElement("input");
+          input.type = "text";
+          input.value = values[field.key] ?? "";
+        }
+        input.dataset.key = field.key;
+        input.addEventListener("input", () => {
+          collectValues();
+          if (field.key === "target") renderFields();
+        });
+        input.addEventListener("change", collectValues);
+        label.append(input);
+        form.append(label);
+        if (field.kind === "directory") {
+          const hint = document.createElement("p");
+          hint.className = "hint muted";
+          hint.textContent = "网页不能弹出系统目录选择，请填写路径。";
+          hint.hidden = hidden;
+          form.append(hint);
+        }
+      }
+    }
+
+    function renderDevices() {
+      const list = $("devices");
+      list.replaceChildren();
+      if (!state.devices.length) {
+        const empty = document.createElement("p");
+        empty.className = "muted";
+        empty.textContent = "未发现设备";
+        list.append(empty);
+      }
+      for (const device of state.devices) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = device.serial === state.selected ? "device selected" : "device";
+        button.textContent = device.text;
+        button.addEventListener("click", () => chooseDevice(device.serial));
+        list.append(button);
+      }
+    }
+
+    function selectedDevice() {
+      return state.devices.find((device) => device.serial === state.selected);
+    }
+
+    function updateActions() {
+      const device = selectedDevice();
+      $("start").disabled = !device || !device.can_start;
+      $("stop").disabled = !device || !device.can_stop;
+    }
+
+    function applyState(payload) {
+      state.devices = payload.devices || [];
+      state.selected = payload.selected;
+      state.logEnabled = payload.log_enabled === true;
+      $("status-title").textContent = payload.header.title;
+      $("status-detail").textContent = payload.header.detail;
+      $("refresh").disabled = payload.discovering === true;
+      $("log-enabled").checked = state.logEnabled;
+      $("log-title").textContent = payload.log_title;
+      const progress = payload.progress;
+      $("progress-wrap").hidden = !progress;
+      if (progress) {
+        $("progress-text").textContent = progress.text;
+        const bar = $("progress");
+        bar.hidden = progress.goal == null;
+        bar.className = progress.stopped ? "stopped" : "";
+        if (progress.goal != null) {
+          bar.max = progress.goal;
+          bar.value = progress.current;
+        }
+      }
+      renderDevices();
+      updateActions();
+      maybeForce(payload.pending_force || []);
+    }
+
+    function showLog(serial) {
+      $("log").textContent = serial ? state.logs[serial] || "" : "";
+      $("log").scrollTop = $("log").scrollHeight;
+    }
+
+    async function chooseDevice(serial) {
+      showError("");
+      const payload = await api("/api/selection", {
+        method: "POST",
+        body: JSON.stringify({ serial }),
+      });
+      if ((payload.log_seq || 0) >= state.logSeq) {
+        state.logs[serial] = payload.log || "";
+        state.logSeq = payload.log_seq || state.logSeq;
+        showLog(serial);
+      }
+      applyState(payload);
+    }
+
+    async function maybeForce(items) {
+      if (state.answering) return;
+      const item = items.find((entry) => state.answeredForce.get(entry.serial) !== entry.nonce);
+      if (!item) return;
+      state.answering = true;
+      const force = confirm(
+        `设备 ${item.serial} 的任务可能仍在等待 ADB 或 OCR。\n\n强制终止可能导致设备动作结果未确认、屏幕常亮设置未恢复，附属 ADB 操作也可能短暂残留。\n\n是否强制终止？`,
+      );
+      state.answeredForce.set(item.serial, item.nonce);
+      state.answering = false;
+      await api("/api/force", {
+        method: "POST",
+        body: JSON.stringify({ serial: item.serial, force }),
+      });
+    }
+
+    function maskSerial(serial) {
+      return serial.length <= 6 ? "***" : `${serial.slice(0, 3)}***${serial.slice(-3)}`;
+    }
+
+    async function startJob(acceptExisting) {
+      collectValues();
+      const body = {
+        feature: state.feature,
+        serial: state.selected,
+        values: state.values[state.feature],
+        accept_existing_output: acceptExisting,
+      };
+      try {
+        await api("/api/start", { method: "POST", body: JSON.stringify(body) });
+        showError("");
+      } catch (error) {
+        if (error.code === "output_not_empty" && !acceptExisting) {
+          if (confirm("输出目录已有文件\n\n现有文件可能被覆盖或与本次结果混合。继续运行？")) {
+            await startJob(true);
+          }
+          return;
+        }
+        showError(error.message);
+      }
+    }
+
+    $("refresh").addEventListener("click", () => api("/api/devices/refresh", { method: "POST", body: "{}" }).catch((error) => showError(error.message)));
+    $("advanced").addEventListener("click", () => {
+      collectValues();
+      state.advanced = !state.advanced;
+      $("advanced").textContent = state.advanced ? "隐藏高级参数" : "显示高级参数";
+      renderFields();
+    });
+    $("reset").addEventListener("click", () => {
+      const feature = currentFeature();
+      state.values[feature.key] = Object.fromEntries(feature.fields.map((field) => [field.key, field.default]));
+      renderFields();
+    });
+    $("log-enabled").addEventListener("change", async (event) => {
+      const enabled = event.target.checked;
+      try {
+        await api("/api/log", { method: "POST", body: JSON.stringify({ enabled }) });
+        state.logEnabled = enabled;
+      } catch (error) {
+        event.target.checked = state.logEnabled;
+        showError(error.message);
+      }
+    });
+    $("copy-log").addEventListener("click", async () => {
+      let text = $("log").textContent;
+      const serials = new Set([...state.devices.map((device) => device.serial), ...Object.keys(state.logs)]);
+      for (const serial of serials) text = text.replaceAll(serial, maskSerial(serial));
+      await navigator.clipboard.writeText(text);
+    });
+    $("start").addEventListener("click", async () => {
+      showError("");
+      collectValues();
+      try {
+        const preview = await api("/api/preview", {
+          method: "POST",
+          body: JSON.stringify({
+            feature: state.feature,
+            serial: state.selected,
+            values: state.values[state.feature],
+          }),
+        });
+        const lines = preview.effective.map(([label, value]) => `${label}：${value}`).join("\n") || "（无额外参数）";
+        const logLine = preview.log_enabled ? "日志：开启" : "日志：关闭";
+        const accepted = confirm(
+          `确认开始作业\n\n功能：${preview.title}\n目标设备：${preview.serial}\n将唤醒设备并真实操作支付宝、淘宝或游戏。\n\n本次有效参数：\n${lines}\n\n${logLine}\n\n确认开始？`,
+        );
+        if (!accepted) return;
+        await startJob(false);
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+    $("stop").addEventListener("click", async () => {
+      if (!state.selected) return;
+      try {
+        await api("/api/stop", { method: "POST", body: JSON.stringify({ serial: state.selected }) });
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+    $("open-ocr").addEventListener("click", async () => {
+      showError("");
+      try {
+        const config = await api("/api/ocr");
+        $("ocr-interval").value = config.screenshot_interval_ms;
+        $("ocr-timeout").value = config.recognition_timeout_ms;
+        $("ocr-path").textContent = config.path;
+        $("ocr-dialog").showModal();
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+    $("ocr-dialog").addEventListener("close", async () => {
+      if ($("ocr-dialog").returnValue !== "save") return;
+      try {
+        await api("/api/ocr", {
+          method: "POST",
+          body: JSON.stringify({
+            screenshot_interval_ms: Number($("ocr-interval").value),
+            recognition_timeout_ms: Number($("ocr-timeout").value),
+          }),
+        });
+        showError("");
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+
+    async function boot() {
+      state.schema = await api("/api/schema");
+      $("log-hint").textContent = `默认关闭。打开后，下一次运行才在这里显示，并追加写入 ${state.schema.log_file}。`;
+      for (const feature of state.schema.features) {
+        state.values[feature.key] = Object.fromEntries(feature.fields.map((field) => [field.key, field.default]));
+      }
+      renderFeatures();
+      renderFields();
+      applyState(await api("/api/state"));
+      const events = new EventSource("/api/events");
+      events.addEventListener("hello", (event) => {
+        const payload = JSON.parse(event.data);
+        state.logs = payload.logs || {};
+        state.logSeq = payload.log_seq || 0;
+        applyState(payload);
+        showLog(state.selected);
+      });
+      events.addEventListener("state", (event) => applyState(JSON.parse(event.data)));
+      events.addEventListener("log", (event) => {
+        const payload = JSON.parse(event.data);
+        if (payload.seq <= state.logSeq) return;
+        state.logSeq = payload.seq;
+        state.logs[payload.serial] = (state.logs[payload.serial] || "") + payload.text;
+        if (payload.serial === state.selected) showLog(payload.serial);
+      });
+      events.onerror = () => showError("与本机网页的连接中断，正在重试…");
+      events.onopen = () => showError("");
+    }
+
+    boot().catch((error) => showError(error.message));
+  </script>
+</body>
+</html>

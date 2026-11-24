@@ -173,7 +173,6 @@ sealed class RunRequest {
 }
 
 fun parseRun(module: String, options: String, taobaoMinScore: Double = FarmOptions().taobaoMinScore): RunRequest {
-    if (module == "app") throw IllegalArgumentException("APK 不支持桌面界面")
     val argv = splitArgs(options)
     if ("--serial" in argv || argv.any { it == "--adb" || it.startsWith("--adb=") }) {
         throw IllegalArgumentException("APK 操作本机，不支持 --serial 或 --adb")

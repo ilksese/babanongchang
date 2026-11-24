@@ -18,10 +18,10 @@ from babanongchang.workflow import run_farm
 def main(argv: Sequence[str] | None = None) -> None:
     parser = build_parser()
     args = parse_arguments(parser, sys.argv[1:] if argv is None else argv)
-    if args.module == "app":
-        from babanongchang.app import run_app
+    if args.module == "web":
+        from babanongchang.web import run_web
 
-        run_app()
+        run_web()
         return
     configure_library_logging(args.debug)
     logger = silent_log

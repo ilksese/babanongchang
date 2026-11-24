@@ -12,8 +12,8 @@ from babanongchang.workflow import FARM_MODULES, FarmOptions
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="支付宝/淘宝芭芭农场自动化脚本")
     parser.add_argument(
-        "module", nargs="?", choices=(*FARM_MODULES, "games", "app"), default="all",
-        help="运行模块：app（桌面界面，不接受其他参数）、all（默认）、fertilize、goods、tasks、taobao 或 games",
+        "module", nargs="?", choices=(*FARM_MODULES, "games", "web"), default="all",
+        help="运行模块：web（本机网页，不接受其他参数）、all（默认）、fertilize、goods、tasks、taobao 或 games",
     )
     parser.add_argument("--serial", help="ADB 设备序列号；仅连接一台设备时可省略")
     parser.add_argument("--debug", action="store_true", help="打印运行日志，并追加写入当前目录的 babanongchang.log")
@@ -29,8 +29,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def parse_arguments(parser: argparse.ArgumentParser, argv: Sequence[str]) -> argparse.Namespace:
-    if "app" in argv and list(argv) != ["app"]:
-        parser.error("app 不接受其他参数")
+    if "web" in argv and list(argv) != ["web"]:
+        parser.error("web 不接受其他参数")
     args = parser.parse_args(argv)
     if (args.module == "games") != args.nlgj:
         raise SystemExit("游戏请使用 games --nlgj")

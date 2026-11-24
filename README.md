@@ -2,17 +2,9 @@
 
 目前实现支付宝和淘宝两类流程。无参数运行或指定 `all` 时，自动检测设备上已安装的应用并执行总工作流。
 
-### 桌面程序
+### 本机网页
 
-`uv run build --windows` 生成单个可分发文件 `dist/babanongchang.exe`。把这一个文件交给对方即可运行，不需要安装 Python，也不占用终端。配置和诊断文件写在该 exe 同目录。日志默认不写；桌面里的“记录日志”开关或命令行 `--debug` 才会把日志追加到同目录的 `babanongchang.log`。电脑上仍需安装 ADB，并保证能从系统 PATH 找到 `adb`。
-
-`build/` 不是第二个程序。它是 PyInstaller 分析依赖时留下的中间缓存，里面的同名 exe 缺少运行库，不能双击。成功打包后这个缓存会被清掉。首次双击某个版本会把运行时解压到本机用户目录，之后直接启动，并清掉其他版本留下的运行时。
-
-重新打包：
-
-```powershell
-uv run build --windows
-```
+`uv run babanongchang web` 在本机打开作业台网页，地址固定为 `http://127.0.0.1:8765/`，不接受其他参数。它通过 CLI 子进程操作手机。网页不能弹出系统目录选择，挪了个箭的输出目录需要填写路径。关闭这个命令时，会先请求它启动的任务安全停止。日志默认不写；网页里的“记录日志”开关或命令行 `--debug` 才会把日志追加到当前目录的 `babanongchang.log`。电脑上仍需安装 ADB，并保证能从系统 PATH 找到 `adb`。
 
 ### 总工作流（默认）
 
@@ -200,7 +192,7 @@ recognition_timeout_ms = 10000
 - `screenshot_interval_ms`：等待 OCR 文案时连续截图的间隔，默认 200 毫秒。
 - `recognition_timeout_ms`：OCR 文案等待的默认超时，默认 10 秒。
 
-CLI 和 Android 都调用共享的 [`workflow.run_farm`](src/babanongchang/workflow.py) 或 [`nlgj.runner.play`](src/babanongchang/nlgj/runner.py)。`farm/alipay/` 和 `farm/taobao/` 各自维护页面与任务规则，`automation/` 提供公共识别和等待，`adapters/` 封装设备和 OCR。运行入口负责加载配置并传入本次运行的时钟；只有 `--debug` 或界面日志开关打开时才传入日志。桌面界面继续使用 CLI 子进程。
+CLI 和 Android 都调用共享的 [`workflow.run_farm`](src/babanongchang/workflow.py) 或 [`nlgj.runner.play`](src/babanongchang/nlgj/runner.py)。`farm/alipay/` 和 `farm/taobao/` 各自维护页面与任务规则，`automation/` 提供公共识别和等待，`adapters/` 封装设备和 OCR。运行入口负责加载配置并传入本次运行的时钟；只有 `--debug` 或网页日志开关打开时才传入日志。本机网页通过 CLI 子进程运行。
 
 扫描任务列表时会逐屏输出命中的任务、操作类型和按钮状态，例如：
 

@@ -20,8 +20,8 @@ from babanongchang.workflow import FarmOptions, run_farm
 def run(bridge, module, options, output_dir, taobao_min_score=FarmOptions.taobao_min_score):
     parser = build_parser()
     args = parse_arguments(parser, [module, *shlex.split(options)])
-    if args.module == "app":
-        raise ValueError("APK 不支持桌面界面")
+    if args.module == "web":
+        raise ValueError("APK 不支持本机网页")
     if args.serial or args.adb != "adb":
         raise ValueError("APK 操作本机，不支持 --serial 或 --adb")
     farm = farm_options(args, taobao_min_score=taobao_min_score)

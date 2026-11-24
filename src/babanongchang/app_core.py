@@ -1,4 +1,4 @@
-"""Testable model and process control for the desktop application."""
+"""Testable model and process control for the local web console."""
 
 from __future__ import annotations
 

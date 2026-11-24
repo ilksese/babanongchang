@@ -1,4 +1,4 @@
-"""Draw the shared cartoon-tree icon used by the desktop app and the APK."""
+"""Draw the cartoon-tree icon used by the APK launcher."""
 
 from __future__ import annotations
 
@@ -47,8 +47,6 @@ def main() -> None:
     assets = root / "assets"
     assets.mkdir(exist_ok=True)
     source.save(assets / "icon-1024.png")
-    source.resize((256, 256), Image.Resampling.LANCZOS).save(root / "src" / "babanongchang" / "icon.png")
-
     res = root / "android" / "app" / "src" / "main" / "res"
     for name, px in (("mipmap-mdpi", 48), ("mipmap-hdpi", 72), ("mipmap-xhdpi", 96),
                      ("mipmap-xxhdpi", 144), ("mipmap-xxxhdpi", 192)):
@@ -57,7 +55,7 @@ def main() -> None:
         icon = source.resize((px, px), Image.Resampling.LANCZOS)
         icon.save(folder / "ic_launcher.png")
         icon.save(folder / "ic_launcher_round.png")
-    print("wrote desktop and launcher icons")
+    print("wrote launcher icons")
 
 
 if __name__ == "__main__":

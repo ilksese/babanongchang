@@ -5,6 +5,7 @@ description = "支付宝芭芭农场自动化脚本"
 readme = "README.md"
 requires-python = ">=3.14,<3.15"
 dependencies = [
+    "flask>=3.1.3,<4",
     "onnxruntime>=1.20,<2",
     "opencv-python-headless>=4.10,<5",
     "rapidocr==3.10.0",
@@ -13,7 +14,6 @@ dependencies = [
 
 [project.scripts]
 babanongchang = "babanongchang.cli:main"
-build = "babanongchang.desktop_build:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -23,4 +23,4 @@ build-backend = "hatchling.build"
 packages = ["src/babanongchang"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"src/babanongchang/icon.png" = "babanongchang/icon.png"
+"src/babanongchang/web_page.html" = "babanongchang/web_page.html"
