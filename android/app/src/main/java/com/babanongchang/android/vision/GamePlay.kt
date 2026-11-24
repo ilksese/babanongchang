@@ -2,6 +2,7 @@ package com.babanongchang.android.vision
 
 import com.babanongchang.android.engine.Clock
 import com.babanongchang.android.engine.GameOptions
+import org.json.JSONArray
 import org.json.JSONObject
 import org.opencv.core.Core
 import org.opencv.core.CvType
@@ -188,13 +189,13 @@ fun playGame(
 ) {
     options.output.mkdirs()
     val events = if (recordEvents) File(options.output, "events.jsonl").bufferedWriter() else null
-    fun event(kind: String, fields: Map<String, Any?> = emptyMap()) {
+    fun event(kind: String, fields: Map<String, Any?> = emptyMap(), console: Boolean = true) {
         val entry = JSONObject()
         entry.put("time", LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")))
         entry.put("event", kind)
         fields.forEach { (key, value) -> if (value != null) entry.put(key, value) }
         val line = entry.toString()
-        log(line)
+        if (console) log(line)
         events?.apply { write(line); newLine(); flush() }
     }
     event("start", mapOf("package" to device.packageName))
@@ -220,6 +221,21 @@ fun playGame(
     var nextLevelReadyAt: Double? = null
     var fastRoundCount: Int? = null
     var fastNoProgress = 0
+    // Successful clicks stay in the diagnostic file. The console only receives a click when that step fails.
+    val recentOps = mutableListOf<Map<String, Any?>>()
+    fun rememberTap(fields: Map<String, Any?>) {
+        recentOps += fields
+        event("tap-arrow", fields, console = false)
+    }
+    fun stop(reason: String, failedStep: Boolean = false, extra: Map<String, Any?> = emptyMap()) {
+        val fields = linkedMapOf<String, Any?>("reason" to reason, "level" to (lastLevel ?: JSONObject.NULL))
+        if (failedStep && recentOps.isNotEmpty()) {
+            fields[if (recentOps.size == 1) "operation" else "operations"] =
+                if (recentOps.size == 1) JSONObject(recentOps.last()) else JSONArray(recentOps.map { JSONObject(it) })
+        }
+        extra.forEach { (key, value) -> fields[key] = value }
+        event("stop", fields)
+    }
     var stoppedByTime = true
     var previousShot: Mat? = null
     try {
@@ -238,7 +254,7 @@ fun playGame(
             if (!reusePrediction && adWait == null && pending != null && backgroundReady && clock.monotonic() - pendingSince < 5) {
                 val hearts = heartCount(image)
                 if (heartLost(lastHearts, hearts, finalTap = lastCount == 1)) {
-                    event("stop", mapOf("reason" to "Lost a heart; saving screen for diagnosis"))
+                    stop("Lost a heart; saving screen for diagnosis", failedStep = true)
                     stoppedByTime = false
                     mask.release(); break
                 }
@@ -265,6 +281,7 @@ fun playGame(
                     adScroller?.stop(); adScroller = null
                     if (lastLevel == null) { lastLevel = levels[0]; levelActive = true }
                     event("revived", mapOf("level" to lastLevel))
+                    recentOps.clear()
                     adWait = null
                     lastCount = null; lastHearts = null; pending = null
                     pendingMask?.release(); pendingMask = null
@@ -276,7 +293,7 @@ fun playGame(
                 }
                 val now = clock.monotonic()
                 if (now - adWait!!.started > options.adTimeout) {
-                    event("stop", mapOf("reason" to "Rewarded-ad entry/return not confirmed before timeout", "visible_text" to lines.joinToString(" ") { it.text }))
+                    stop("Rewarded-ad entry/return not confirmed before timeout", extra = mapOf("visible_text" to lines.joinToString(" ") { it.text }))
                     stoppedByTime = false; mask.release(); break
                 }
                 if (adWait!!.returnRequestedAt != null) {
@@ -300,12 +317,12 @@ fun playGame(
                 val rewardLines = reader.read(reward)
                 val rewardNow = clock.monotonic()
                 if (!adWait!!.rewardIssued(rewardLines, reward.rows())) {
-                    event("stop", mapOf("reason" to "Reward not confirmed after fixed 33-second ad browse", "visible_text" to rewardLines.joinToString(" ") { it.text }))
+                    stop("Reward not confirmed after fixed 33-second ad browse", extra = mapOf("visible_text" to rewardLines.joinToString(" ") { it.text }))
                     reward.release(); mask.release(); stoppedByTime = false; break
                 }
                 val close = adWait!!.closeAction(reward, rewardLines, rewardNow)
                 if (close == null) {
-                    event("stop", mapOf("reason" to "Reward confirmed but no safe return control found", "visible_text" to rewardLines.joinToString(" ") { it.text }))
+                    stop("Reward confirmed but no safe return control found", extra = mapOf("visible_text" to rewardLines.joinToString(" ") { it.text }))
                     reward.release(); mask.release(); stoppedByTime = false; break
                 }
                 event("ad-close", mapOf("action" to close.third, "x" to close.first, "y" to close.second))
@@ -318,7 +335,7 @@ fun playGame(
                 if (!stable && pending == null) { mask.release(); clock.sleep(0.25); continue }
                 val hearts = heartCount(image)
                 if (lastHearts != null && hearts > 0 && hearts < lastHearts!!) {
-                    event("stop", mapOf("reason" to "Lost a heart; saving screen for diagnosis"))
+                    stop("Lost a heart; saving screen for diagnosis", failedStep = true)
                     stoppedByTime = false; mask.release(); break
                 }
                 if (hearts > 0) lastHearts = hearts
@@ -335,18 +352,19 @@ fun playGame(
                     Imgcodecs.imwrite(File(options.output, "level-$lastLevel-start.png").path, image)
                 }
                 if (lastCount != null && count > lastCount!!) {
-                    event("stop", mapOf("reason" to "Unexpected board growth/change; refusing stale actions"))
+                    stop("Unexpected board growth/change; refusing stale actions", failedStep = true)
                     stoppedByTime = false; mask.release(); break
                 }
                 if (pending != null) {
                     if (!arrowHasLeft(mask, pendingMask!!, count, lastCount!!, pendingAfter)) {
                         if (clock.monotonic() - pendingSince >= 10) {
-                            event("stop", mapOf("reason" to "Arrow did not leave after tap; no repeated guessing"))
+                            stop("Arrow did not leave after tap; no repeated guessing", failedStep = true)
                             stoppedByTime = false; mask.release(); break
                         }
                         mask.release(); clock.sleep(0.4); continue
                     }
                     event("verified", mapOf("remaining" to count))
+                    recentOps.clear()
                     pending = null
                     pendingMask?.release(); pendingMask = null
                     pendingAfter?.release(); pendingAfter = null
@@ -361,15 +379,20 @@ fun playGame(
                 }
                 if (options.mode == "fast") {
                     if (fastRoundCount != null) {
-                        fastNoProgress = if (count >= fastRoundCount!!) fastNoProgress + 1 else 0
+                        if (count < fastRoundCount!!) {
+                            recentOps.clear()
+                            fastNoProgress = 0
+                        } else {
+                            fastNoProgress += 1
+                        }
                         if (fastNoProgress >= 2) {
-                            event("stop", mapOf("reason" to "Fast mode removed no arrows in two rounds; refusing to guess"))
+                            stop("Fast mode removed no arrows in two rounds; refusing to guess", failedStep = true)
                             stoppedByTime = false; mask.release(); break
                         }
                     }
                     val sequence = fastSequence(board)
                     if (sequence.isEmpty()) {
-                        event("stop", mapOf("reason" to "Only arrows covered by an app overlay are free; tap manually"))
+                        stop("Only arrows covered by an app overlay are free; tap manually")
                         stoppedByTime = false; mask.release(); break
                     }
                     event("fast-round", mapOf("remaining" to count, "taps" to sequence.size))
@@ -382,7 +405,7 @@ fun playGame(
                         val fields = mutableMapOf<String, Any?>("mode" to "fast", "index" to index, "x" to x, "y" to y,
                             "direction" to org.json.JSONArray(listOf(arrow.dx, arrow.dy)), "confidence" to kotlin.math.round(arrow.confidence * 1000) / 1000.0)
                         if (x != arrow.x || y != arrow.y) fields["head"] = org.json.JSONArray(listOf(arrow.x, arrow.y))
-                        event("tap-arrow", fields)
+                        rememberTap(fields)
                         device.tap(x, y)
                     }
                     lastCount = count
@@ -393,7 +416,7 @@ fun playGame(
                 }
                 val ready = board.blockers.filterValues { it.isEmpty() }.keys.mapNotNull { label -> tapPoint(board, label)?.let { label to it } }
                 if (ready.isEmpty()) {
-                    event("stop", mapOf("reason" to "Only arrows covered by an app overlay are free; tap manually"))
+                    stop("Only arrows covered by an app overlay are free; tap manually")
                     stoppedByTime = false; mask.release(); break
                 }
                 val label = ready.minBy { (id, _) -> labelCount(board.labels, id) }.first
@@ -402,7 +425,7 @@ fun playGame(
                 val fields = mutableMapOf<String, Any?>("remaining" to count, "x" to x, "y" to y,
                     "direction" to org.json.JSONArray(listOf(arrow.dx, arrow.dy)), "confidence" to kotlin.math.round(arrow.confidence * 1000) / 1000.0)
                 if (x != arrow.x || y != arrow.y) fields["head"] = org.json.JSONArray(listOf(arrow.x, arrow.y))
-                event("tap-arrow", fields)
+                rememberTap(fields)
                 device.tap(x, y)
                 lastCount = count
                 pending = x to y
@@ -450,7 +473,7 @@ fun playGame(
             if (decision != null) {
                 if (coinAttempted) {
                     if (clock.monotonic() - coinAttemptedAt >= 10) {
-                        event("stop", mapOf("reason" to "Streak transaction did not leave dialog; no duplicate spending"))
+                        stop("Streak transaction did not leave dialog; no duplicate spending")
                         stoppedByTime = false; mask.release(); break
                     }
                     mask.release(); clock.sleep(0.5); continue
@@ -470,7 +493,7 @@ fun playGame(
                 mask.release(); clock.sleep(1.0); continue
             }
             if ("恢复您的连胜" in text && "残忍放弃" in text && "免费" !in text && "获得福利" !in text) {
-                event("stop", mapOf("reason" to "Streak policy disabled or balance/price not confidently recognized", "visible_text" to text))
+                stop("Streak policy disabled or balance/price not confidently recognized", extra = mapOf("visible_text" to text))
                 stoppedByTime = false; mask.release(); break
             }
             val victoryWords = listOf("下一关", "恭喜通关", "通关成功", "挑战成功", "闯关成功")
@@ -480,11 +503,11 @@ fun playGame(
                 event("completed", mapOf("level" to lastLevel, "completed" to completed))
                 Imgcodecs.imwrite(File(options.output, "level-$lastLevel-win.png").path, image)
                 if (options.target != null && lastLevel != null && lastLevel!! >= options.target!!) {
-                    event("stop", mapOf("reason" to "Target reached (completed level $lastLevel >= ${options.target})"))
+                    stop("Target reached (completed level $lastLevel >= ${options.target})")
                     stoppedByTime = false; mask.release(); break
                 }
                 if (options.target == null && options.levels > 0 && completed >= options.levels) {
-                    event("stop", mapOf("reason" to "Requested number of wins reached"))
+                    stop("Requested number of wins reached")
                     stoppedByTime = false; mask.release(); break
                 }
             }
@@ -511,12 +534,14 @@ fun playGame(
                 if (action.reason == "restart") {
                     restarts += 1
                     event("restart", mapOf("used" to restarts, "limit" to options.maxRestarts))
+                    recentOps.clear()
                     levelActive = false; won = false; lastCount = null; fastRoundCount = null; fastNoProgress = 0
                     lastHearts = null; pending = null; predicted = null
                 }
                 if (won && action.reason in advance) {
                     levelActive = false; won = false; lastCount = null; fastRoundCount = null; fastNoProgress = 0
                     lastHearts = null; pending = null; predicted = null; nextLevelReadyAt = null
+                    recentOps.clear()
                 }
                 lastAction = clock.monotonic()
                 mask.release(); clock.sleep(1.0); continue
@@ -524,7 +549,7 @@ fun playGame(
             val idle = clock.monotonic() - lastAction
             if (idle >= options.idleTimeout) {
                 val reason = "Idle timeout: no safe action for ${"%.1f".format(idle)}s; ${board.reason}"
-                event("stop", mapOf("reason" to reason, "recognition_reason" to board.reason, "idle_seconds" to kotlin.math.round(idle * 10) / 10.0,
+                stop(reason, extra = mapOf("recognition_reason" to board.reason, "idle_seconds" to kotlin.math.round(idle * 10) / 10.0,
                     "timeout_seconds" to options.idleTimeout, "visible_text" to text))
                 mask.release()
                 throw RuntimeException(reason)
@@ -533,7 +558,7 @@ fun playGame(
             mask.release()
             clock.sleep(1.0)
         }
-        if (stoppedByTime) event("stop", mapOf("reason" to "Time limit reached"))
+        if (stoppedByTime) stop("Time limit reached")
     } finally {
         adScroller?.stop()
         pendingMask?.release(); pendingAfter?.release(); previousMask?.release()
