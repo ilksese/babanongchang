@@ -118,21 +118,6 @@ def validate_settings(feature_key: str, values: Mapping[str, str | bool]) -> dic
     return errors
 
 
-def effective_parameters(
-    feature_key: str,
-    values: Mapping[str, str | bool],
-) -> tuple[tuple[str, str], ...]:
-    """Return the effective, user-facing settings after dependency rules."""
-    target = str(values.get("target", "")).strip()
-    parameters = []
-    for field in FEATURE_BY_KEY[feature_key].fields:
-        if feature_key == "nlgj" and target and field.key in ("levels", "max_minutes"):
-            continue
-        value = values.get(field.key, field.default)
-        parameters.append((field.label, "是" if value is True else "否" if value is False else str(value)))
-    return tuple(parameters)
-
-
 def build_arguments(
     feature_key: str,
     values: Mapping[str, str | bool],
@@ -241,6 +226,9 @@ class TaskProcess:
 def resolve_nlgj_output(output: str | None) -> str:
     text = (output or "").strip() or GameOptions.output.as_posix()
     return str(Path(text).resolve())
+
+
+NLGJ_OUTPUT_CONFLICT = "这个输出目录正在被其他设备使用。请换一个输出目录，或停止正在使用它的任务。"
 
 
 @dataclass
@@ -408,13 +396,15 @@ class DeviceBoard:
         run = self.runs.get(chosen or "")
         return run is not None and not run.stopping
 
-    def output_conflict(self, feature_key: str, output: str | None) -> str | None:
+    def output_conflict(self, feature_key: str, output: str | None, serial: str | None = None) -> str | None:
         if feature_key != "nlgj":
             return None
         target = resolve_nlgj_output(output)
-        for run in self.runs.values():
+        for other, run in self.runs.items():
+            if other == serial:
+                continue
             if run.feature_key == "nlgj" and run.output_dir == target:
-                return "另一台正在把挪了个箭写入同一输出目录，请改输出目录。"
+                return NLGJ_OUTPUT_CONFLICT
         return None
 
     def begin(

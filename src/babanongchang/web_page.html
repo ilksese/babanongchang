@@ -136,6 +136,15 @@
       logEnabled: false,
       answering: false,
       answeredForce: new Map(),
+      targetPlus: null,
+      targetDraft: null,
+      nlgjOutputs: [],
+      outputConflict: "",
+      outputConflictText: "",
+      resolvedOutput: "",
+      resolvedRaw: null,
+      outputHold: false,
+      fieldErrors: {},
     };
 
     function showError(message) {
@@ -172,7 +181,8 @@
       return Boolean(state.selected) && state.devices.length > 0;
     }
 
-    // 各功能表单按设备序列号存在当前浏览器，只在点击「开始作业」时写入。未开始就切换设备的修改不保存。
+    // 各功能表单按设备序列号存在当前浏览器，只在该功能实际开始后写入这一份。
+    // 开始失败、取消继续，以及其他功能尚未开始的修改都不写入。
     function readDeviceForms() {
       try {
         const parsed = JSON.parse(localStorage.getItem(DEVICE_FORMS_KEY) || "{}");
@@ -205,11 +215,14 @@
       return values;
     }
 
-    function saveDeviceForms(serial) {
-      if (!serial) return;
+    function saveDeviceForms(serial, featureKey, values) {
+      if (!serial || !featureKey || !values) return;
       try {
         const forms = readDeviceForms();
-        forms[serial] = state.values;
+        const stored = forms[serial];
+        const deviceForms = stored && typeof stored === "object" && !Array.isArray(stored) ? { ...stored } : {};
+        deviceForms[featureKey] = values;
+        forms[serial] = deviceForms;
         localStorage.setItem(DEVICE_FORMS_KEY, JSON.stringify(forms));
       } catch {
         showError("无法把表单保存到本浏览器");
@@ -218,6 +231,8 @@
 
     function applyDeviceForms(serial) {
       state.values = valuesForDevice(serial);
+      state.targetPlus = null;
+      state.targetDraft = null;
       renderFields();
     }
 
@@ -257,11 +272,20 @@
       $("#advanced").text("显示高级参数");
       renderFeatures();
       renderFields();
+      refreshOutputConflict();
+    }
+
+    function pendingTarget(feature, values) {
+      return feature.key === "nlgj" && (Boolean(String(values.target || "").trim()) || state.targetPlus != null);
     }
 
     function fieldHidden(feature, field, values) {
-      const target = String(values.target || "").trim();
-      return (!state.advanced && field.advanced) || (feature.key === "nlgj" && Boolean(target) && ["levels", "max_minutes"].includes(field.key));
+      // 输出目录默认藏在高级参数里。冲突时必须露出来，否则开始被拦住但看不到原因。
+      // 正在改路径时不能收回，否则错误一消失输入框就没了。
+      if (feature.key === "nlgj" && field.key === "output" && (state.outputConflict || $("#fields [data-key='output']").is(":focus"))) return false;
+      // 高级参数校验失败时要露出来，否则开始被拦住但看不到原因。正在修改时也不收回。
+      if (feature.key === "nlgj" && field.advanced && (state.fieldErrors[field.key] || $(`#fields [data-key="${field.key}"]`).is(":focus"))) return false;
+      return (!state.advanced && field.advanced) || (pendingTarget(feature, values) && ["levels", "max_minutes"].includes(field.key));
     }
 
     function applyFieldVisibility() {
@@ -308,6 +332,29 @@
             $input = $("<input>", { type: "text", class: "form-control", value: values[field.key] ?? "" });
           }
           $control.append($input);
+          if (feature.key === "nlgj" && field.key === "output") {
+            $("<div>", { id: "output-conflict", class: "invalid-feedback" }).attr("data-error-for", "output").appendTo($control);
+          } else if (feature.key === "nlgj") {
+            $("<div>", { class: "invalid-feedback" }).attr("data-error-for", field.key).appendTo($control);
+          }
+          if (feature.key === "nlgj" && field.key === "target") {
+            const $capsules = $("<div>", { class: "d-flex flex-wrap gap-2 mt-2" });
+            for (const plus of [9, 3, 2]) {
+              const selected = state.targetPlus === plus;
+              $("<button>", {
+                type: "button",
+                class: `btn btn-sm rounded-pill ${selected ? "btn-warning" : "btn-outline-secondary"}`,
+                text: `+${plus} 关`,
+              }).attr("data-plus", plus).appendTo($capsules);
+            }
+            $control.append($capsules);
+            $("<p>", {
+              id: "target-plus-hint",
+              class: "form-text text-secondary mb-0",
+              hidden: state.targetPlus == null,
+              text: state.targetPlus == null ? "" : `开始时识别当前关卡，目标为当前关卡 +${state.targetPlus}`,
+            }).appendTo($control);
+          }
           $field.append($label, $control);
         }
         $input.attr("data-key", field.key);
@@ -321,6 +368,8 @@
         }
       }
       syncFormEnabled();
+      paintSettingsErrors();
+      paintOutputConflict();
     }
 
     function renderDevices() {
@@ -344,13 +393,74 @@
 
     function updateActions() {
       const device = selectedDevice();
-      $("#start").prop("disabled", !device || !device.can_start);
+      const running = Boolean(device && device.running);
+      const blocked = state.feature === "nlgj" && (Boolean(state.outputConflict) || Object.keys(state.fieldErrors).length > 0);
+      $("#start").prop("disabled", !device || !device.can_start || blocked).text(running ? "运行中" : "开始作业");
       $("#stop").prop("disabled", !device || !device.can_stop);
+    }
+
+    function conflictFor(serial, resolved) {
+      if (!resolved) return "";
+      const used = state.nlgjOutputs.some((item) => item.serial !== serial && item.output === resolved);
+      return used ? state.outputConflictText : "";
+    }
+
+    function paintOutputConflict() {
+      const raw = state.values.nlgj ? String(state.values.nlgj.output ?? "") : null;
+      const stale = state.feature === "nlgj" && state.resolvedRaw !== raw;
+      const message = state.feature === "nlgj" && !stale ? state.outputConflict : "";
+      const $input = $('#fields [data-key="output"]');
+      $input.toggleClass("is-invalid", Boolean(message)).attr("aria-invalid", message ? "true" : null);
+      $("#output-conflict").text(message);
+      if (state.schema && state.feature === "nlgj") applyFieldVisibility();
+      updateActions();
+    }
+
+    let outputResolveSeq = 0;
+    let outputConflictTimer = null;
+
+    function refreshOutputConflict() {
+      if (!state.schema || state.feature !== "nlgj" || !state.values.nlgj) {
+        state.outputConflict = "";
+        state.outputHold = false;
+        paintOutputConflict();
+        return Promise.resolve();
+      }
+      const raw = String(state.values.nlgj.output ?? "");
+      if (state.resolvedRaw === raw) {
+        const next = conflictFor(state.selected, state.resolvedOutput);
+        if (!(state.outputHold && !next)) {
+          state.outputHold = false;
+          state.outputConflict = next;
+        }
+        paintOutputConflict();
+        return Promise.resolve();
+      }
+      const seq = ++outputResolveSeq;
+      return api("/api/nlgj/output", {
+        method: "POST",
+        body: JSON.stringify({ output: raw }),
+      }).then((payload) => {
+        if (seq !== outputResolveSeq) return;
+        state.resolvedRaw = raw;
+        state.resolvedOutput = payload.path || "";
+        state.outputHold = false;
+        state.outputConflict = conflictFor(state.selected, state.resolvedOutput);
+        paintOutputConflict();
+      }).catch(() => {
+        if (seq !== outputResolveSeq) return;
+      });
+    }
+
+    function scheduleOutputConflict() {
+      clearTimeout(outputConflictTimer);
+      outputConflictTimer = setTimeout(() => { refreshOutputConflict(); }, 200);
     }
 
     function applyState(payload) {
       const previous = state.selected;
       state.devices = payload.devices || [];
+      state.nlgjOutputs = payload.nlgj_outputs || [];
       state.selected = payload.selected;
       state.logEnabled = payload.log_enabled === true;
       $("#status-title").text(payload.header.title);
@@ -373,7 +483,7 @@
       renderDevices();
       updateActions();
       maybeForce(payload.pending_force || []);
-      // 切换设备时丢掉尚未点击「开始作业」的修改，改用该设备上次开始时保存的表单。
+      // 切换设备时丢掉尚未成功开始的修改，改用该设备上次成功开始时保存的表单。
       if (state.schema && previous !== state.selected) {
         applyDeviceForms(state.selected);
       } else {
@@ -382,6 +492,7 @@
       if (!state.selected && state.devices.length && !selectionRequest) {
         chooseDevice(state.devices[0].serial);
       }
+      refreshOutputConflict();
     }
 
     function showLog(serial) {
@@ -433,22 +544,74 @@
       return serial.length <= 6 ? "***" : `${serial.slice(0, 3)}***${serial.slice(-3)}`;
     }
 
-    async function startJob(acceptExisting) {
-      collectValues();
+    function formatBound(number) {
+      return Number(number).toString();
+    }
+
+    function fieldError(feature, field, values) {
+      if (pendingTarget(feature, values) && ["levels", "max_minutes"].includes(field.key)) return "";
+      const raw = values[field.key];
+      if (field.kind === "int" || field.kind === "optional_int" || field.kind === "float") {
+        const text = String(raw ?? "").trim();
+        if (!text && field.kind === "optional_int") return "";
+        const numeric = field.kind === "float"
+          ? /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)
+          : /^[+-]?\d+$/.test(text);
+        const number = Number(text);
+        if (!numeric || !Number.isFinite(number)) return `${field.label}必须是数字`;
+        if (field.minimum != null && number < field.minimum) return `${field.label}不能小于 ${formatBound(field.minimum)}`;
+        if (field.maximum != null && number > field.maximum) return `${field.label}不能大于 ${formatBound(field.maximum)}`;
+      } else if (field.kind === "choice" && !field.options.includes(String(raw))) {
+        return `${field.label}不是有效选项`;
+      }
+      if (field.key === "board_bottom") {
+        const top = Number(String(values.board_top ?? "").trim());
+        const bottom = Number(String(values.board_bottom ?? "").trim());
+        if (Number.isFinite(top) && Number.isFinite(bottom) && top >= bottom) return "棋盘底部必须大于顶部";
+      }
+      return "";
+    }
+
+    function paintSettingsErrors() {
+      const feature = state.schema ? currentFeature() : null;
+      const errors = {};
+      if (feature && feature.key === "nlgj") {
+        const values = state.values.nlgj || {};
+        for (const field of feature.fields) {
+          const message = fieldError(feature, field, values);
+          if (message) errors[field.key] = message;
+        }
+      }
+      state.fieldErrors = errors;
+      if (!feature || feature.key !== "nlgj") {
+        updateActions();
+        return;
+      }
+      for (const field of feature.fields) {
+        if (field.key === "output" && state.outputConflict) continue;
+        const message = errors[field.key] || "";
+        $(`#fields [data-key="${field.key}"]`).toggleClass("is-invalid", Boolean(message)).attr("aria-invalid", message ? "true" : null);
+        $(`#fields [data-error-for="${field.key}"]`).text(message);
+      }
+      applyFieldVisibility();
+      updateActions();
+    }
+
+    async function startJob(job) {
       const body = {
-        feature: state.feature,
-        serial: state.selected,
-        values: state.values[state.feature],
-        accept_existing_output: acceptExisting,
+        feature: job.feature,
+        serial: job.serial,
+        values: job.values,
       };
       try {
         await api("/api/start", { method: "POST", body: JSON.stringify(body) });
+        saveDeviceForms(job.serial, job.feature, job.values);
         showError("");
       } catch (error) {
-        if (error.code === "output_not_empty" && !acceptExisting) {
-          if (confirm("输出目录已有文件\n\n现有文件可能被覆盖或与本次结果混合。继续运行？")) {
-            await startJob(true);
-          }
+        if (error.code === "output_in_use") {
+          state.outputConflict = error.message;
+          state.outputHold = true;
+          paintOutputConflict();
           return;
         }
         showError(error.message);
@@ -464,10 +627,40 @@
     $("#fields").on("submit", (event) => event.preventDefault());
     $("#fields").on("input", "[data-key]", function () {
       collectValues();
+      paintSettingsErrors();
       // 目标关卡非空时要隐藏次数和时长。整表重建会拆掉正在编辑的节点，每输入或删除一个字符都会失焦。
-      if ($(this).attr("data-key") === "target") applyFieldVisibility();
+      if ($(this).attr("data-key") === "output") {
+        state.outputHold = false;
+        scheduleOutputConflict();
+      }
+      if ($(this).attr("data-key") === "target") {
+        if (String($(this).val() || "").trim()) {
+          state.targetPlus = null;
+          state.targetDraft = null;
+          syncTargetPlus();
+        }
+        applyFieldVisibility();
+      }
     });
-    $("#fields").on("change", "[data-key]", collectValues);
+    $("#fields").on("click", "[data-plus]", function () {
+      if (!formsEditable() || state.feature !== "nlgj") return;
+      const plus = Number($(this).attr("data-plus"));
+      const values = state.values.nlgj;
+      if (state.targetPlus === plus) {
+        state.targetPlus = null;
+        values.target = state.targetDraft || "";
+        state.targetDraft = null;
+      } else {
+        if (state.targetPlus == null) state.targetDraft = String(values.target || "");
+        state.targetPlus = plus;
+        values.target = "";
+      }
+      renderFields();
+    });
+    $("#fields").on("change", "[data-key]", function () {
+      collectValues();
+      paintSettingsErrors();
+    });
     $("#refresh").on("click", () => api("/api/devices/refresh", { method: "POST", body: "{}" }).catch((error) => showError(error.message)));
     $("#advanced").on("click", () => {
       collectValues();
@@ -479,7 +672,11 @@
       if (!formsEditable()) return;
       const feature = currentFeature();
       state.values[feature.key] = featureDefaults(feature);
+      state.targetPlus = null;
+      state.targetDraft = null;
+      state.outputHold = false;
       renderFields();
+      refreshOutputConflict();
     });
     $("#log-enabled").on("change", async function () {
       const enabled = $(this).prop("checked");
@@ -497,29 +694,72 @@
       for (const serial of serials) text = text.replaceAll(serial, maskSerial(serial));
       await navigator.clipboard.writeText(text);
     });
+    function syncTargetPlus() {
+      $("#fields [data-plus]").each(function () {
+        const selected = state.targetPlus === Number($(this).attr("data-plus"));
+        $(this).toggleClass("btn-warning", selected).toggleClass("btn-outline-secondary", !selected);
+      });
+      $("#target-plus-hint").prop("hidden", state.targetPlus == null).text(
+        state.targetPlus == null ? "" : `开始时识别当前关卡，目标为当前关卡 +${state.targetPlus}`,
+      );
+    }
+
+    async function resolveTargetPlus(serial, featureKey, values) {
+      if (featureKey !== "nlgj" || state.targetPlus == null) return values;
+      const adb = String(values.adb || "adb").trim() || "adb";
+      const resolved = await api("/api/nlgj/level", {
+        method: "POST",
+        body: JSON.stringify({ serial, plus: state.targetPlus, adb }),
+      });
+      const next = { ...values, target: String(resolved.target) };
+      // 识别期间若已切走，不要把这次算出的关卡写进当前表单。
+      if (state.feature === "nlgj" && state.selected === serial) {
+        state.values.nlgj = { ...state.values.nlgj, target: next.target };
+        $('#fields [data-key="target"]').val(next.target);
+        state.targetPlus = null;
+        state.targetDraft = null;
+        syncTargetPlus();
+        applyFieldVisibility();
+      }
+      return next;
+    }
+
     $("#start").on("click", async () => {
       showError("");
       collectValues();
-      saveDeviceForms(state.selected);
+      const featureKey = state.feature;
+      const serial = state.selected;
+      const draft = { ...state.values[featureKey] };
+      paintSettingsErrors();
+      if (featureKey === "nlgj" && Object.keys(state.fieldErrors).length) {
+        updateActions();
+        return;
+      }
+      $("#start").prop("disabled", true);
+      if (featureKey === "nlgj") {
+        state.outputHold = false;
+        try {
+          await refreshOutputConflict();
+        } catch (error) {
+          showError(error.message);
+          updateActions();
+          return;
+        }
+        if (state.outputConflict) {
+          updateActions();
+          return;
+        }
+      }
+      let values = draft;
       try {
-        const preview = await api("/api/preview", {
-          method: "POST",
-          body: JSON.stringify({
-            feature: state.feature,
-            serial: state.selected,
-            values: state.values[state.feature],
-          }),
-        });
-        const lines = preview.effective.map(([label, value]) => `${label}：${value}`).join("\n") || "（无额外参数）";
-        const logLine = preview.log_enabled ? "日志：开启" : "日志：关闭";
-        const accepted = confirm(
-          `确认开始作业\n\n功能：${preview.title}\n目标设备：${preview.serial}\n将唤醒设备并真实操作支付宝、淘宝或游戏。\n\n本次有效参数：\n${lines}\n\n${logLine}\n\n确认开始？`,
-        );
-        if (!accepted) return;
-        await startJob(false);
+        values = await resolveTargetPlus(serial, featureKey, draft);
       } catch (error) {
         showError(error.message);
+        updateActions();
+        return;
       }
+      await startJob({ feature: featureKey, serial, values });
+      updateActions();
     });
     $("#stop").on("click", async () => {
       if (!state.selected) return;
@@ -560,6 +800,7 @@
 
     async function boot() {
       state.schema = await api("/api/schema");
+      state.outputConflictText = state.schema.nlgj_output_conflict || "";
       $("#log-hint").text(`默认关闭。打开后，下一次运行才在这里显示，并追加写入 ${state.schema.log_file}。`);
       state.values = valuesForDevice(null);
       renderFeatures();

@@ -17,11 +17,12 @@ from babanongchang.adb_devices import list_adb_devices
 from babanongchang.app_core import (
     FEATURES,
     FEATURE_BY_KEY,
+    NLGJ_OUTPUT_CONFLICT,
     TaskProcess,
     build_arguments,
-    effective_parameters,
     load_log_enabled,
     nlgj_progress_from_values,
+    resolve_nlgj_output,
     progress_ratio,
     progress_text,
     save_log_enabled,
@@ -31,6 +32,7 @@ from babanongchang.app_core import (
 from babanongchang.config import CONFIG_FILE_NAME, load_project_config
 from babanongchang.launch import cli_command
 from babanongchang.logs import LOG_FILE_NAME
+from babanongchang.nlgj.level import LevelReadError, read_current_level
 
 # The desktop stop dialog appears 10 seconds after a cooperative stop request.
 STOP_GRACE_SECONDS = 10
@@ -157,51 +159,27 @@ class Desk:
         except (ValueError, OSError) as exc:
             raise DeskError(str(exc)) from exc
 
-    def preview(self, feature_key: str, values: dict[str, str | bool], serial: str) -> dict[str, object]:
+    def resolve_target(self, serial: str, plus: int, adb: str) -> dict[str, int]:
         with self.lock:
-            self._checked_values(feature_key, values, serial)
-            feature = FEATURE_BY_KEY[feature_key]
-            output = str(values.get("output", "")) if feature_key == "nlgj" else ""
-            output_has_files = False
-            if feature_key == "nlgj" and output:
-                path = Path(output)
-                try:
-                    output_has_files = path.exists() and any(path.iterdir())
-                except OSError as exc:
-                    raise DeskError(str(exc)) from exc
-            return {
-                "title": feature.title,
-                "serial": serial,
-                "effective": effective_parameters(feature_key, values),
-                "log_enabled": self.log_enabled,
-                "output_has_files": output_has_files,
-            }
+            if not self.board.can_start(serial):
+                raise DeskError("请选择一台已授权且空闲的设备。")
+        try:
+            current = read_current_level(serial, adb)
+        except LevelReadError as exc:
+            raise DeskError(str(exc)) from exc
+        return {"current": current, "target": current + plus}
 
     def start_job(
         self,
         feature_key: str,
         values: dict[str, str | bool],
         serial: str,
-        *,
-        accept_existing_output: bool,
     ) -> None:
         with self.lock:
             if self.closed:
                 raise DeskError("网页正在关闭", 409)
             arguments = self._checked_values(feature_key, values, serial)
             output = str(values.get("output", "")) if feature_key == "nlgj" else None
-            if feature_key == "nlgj" and output and not accept_existing_output:
-                path = Path(output)
-                try:
-                    nonempty = path.exists() and any(path.iterdir())
-                except OSError as exc:
-                    raise DeskError(str(exc)) from exc
-                if nonempty:
-                    raise DeskError(
-                        "现有文件可能被覆盖或与本次结果混合。继续运行？",
-                        409,
-                        "output_not_empty",
-                    )
             source: queue.Queue[tuple[str, object]] = queue.Queue()
             runner = TaskProcess(source)
             try:
@@ -266,9 +244,9 @@ class Desk:
         if errors:
             raise DeskError("\n".join(dict.fromkeys(errors.values())))
         output = str(values.get("output", "")) if feature_key == "nlgj" else None
-        conflict = self.board.output_conflict(feature_key, output)
+        conflict = self.board.output_conflict(feature_key, output, serial)
         if conflict:
-            raise DeskError(conflict)
+            raise DeskError(conflict, 409, "output_in_use")
         try:
             return build_arguments(feature_key, values, serial, log=self.log_enabled)
         except ValueError as exc:
@@ -395,6 +373,7 @@ class Desk:
                     "text": self.board.row_text(item),
                     "can_start": self.board.can_start(item),
                     "can_stop": self.board.can_stop(item),
+                    "running": item in self.board.runs,
                 }
                 for item in self.board.order
             ],
@@ -408,6 +387,11 @@ class Desk:
                 for item in self.pending_force
             ],
             "log_title": f"本次运行日志 · {serial}" if serial else "本次运行日志",
+            "nlgj_outputs": [
+                {"serial": item, "output": run.output_dir}
+                for item, run in self.board.runs.items()
+                if run.feature_key == "nlgj" and run.output_dir
+            ],
         }
 
     def _publish_locked(self, event: str, data: object) -> None:
@@ -456,6 +440,7 @@ def create_app(desk: Desk) -> Flask:
                 for feature in FEATURES
             ],
             "log_file": LOG_FILE_NAME,
+            "nlgj_output_conflict": NLGJ_OUTPUT_CONFLICT,
         })
 
     @app.get("/api/state")
@@ -524,21 +509,33 @@ def create_app(desk: Desk) -> Flask:
         desk.save_ocr(body.get("screenshot_interval_ms"), body.get("recognition_timeout_ms"))
         return jsonify(desk.ocr_config())
 
-    @app.post("/api/preview")
-    def preview():
-        feature_key, values, serial = _job_request()
-        return jsonify(desk.preview(feature_key, values, serial))
+    @app.post("/api/nlgj/level")
+    def nlgj_level():
+        body = _body()
+        serial = body.get("serial")
+        plus = body.get("plus")
+        adb = body.get("adb", "adb")
+        if not isinstance(serial, str) or not serial:
+            raise DeskError("请选择一台已授权且空闲的设备。")
+        if plus not in (9, 3, 2) or type(plus) is not int:
+            raise DeskError("关卡增量不正确")
+        if not isinstance(adb, str) or not adb.strip():
+            raise DeskError("ADB 命令或路径不正确")
+        return jsonify(desk.resolve_target(serial, plus, adb.strip()))
+
+    @app.post("/api/nlgj/output")
+    def nlgj_output():
+        body = _body()
+        output = body.get("output", "")
+        if not isinstance(output, str):
+            raise DeskError("输出目录不正确")
+        return jsonify({"path": resolve_nlgj_output(output)})
 
     @app.post("/api/start")
     def start():
         body = _body()
         feature_key, values, serial = _job_request(body)
-        desk.start_job(
-            feature_key,
-            values,
-            serial,
-            accept_existing_output=body.get("accept_existing_output") is True,
-        )
+        desk.start_job(feature_key, values, serial)
         return jsonify({"ok": True})
 
     @app.post("/api/stop")
