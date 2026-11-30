@@ -37,12 +37,35 @@ class NativeGameReader(private val ocr: RapidOcr) {
     }
 }
 
+private const val AD_REWARD_GRACE_SECONDS = 3.0
 private const val AD_SCROLL_SECONDS = 33.0
+private const val MAX_AD_COUNTDOWN_SECONDS = 180
+private val productBrowseAd = Regex("浏览或查看商品\\s*(\\d+)\\s*秒\\s*(?:得|的)\\s*奖励")
+private val fixedVideoAd = Regex("浏览\\s*30\\s*秒\\s*得\\s*奖励")
+private val rewardIssuedText = Regex("奖励了?\\s*已发放|已获得奖励")
+
+private fun cornerText(lines: List<GameLine>, height: Int): String =
+    lines.filter { it.score >= 0.85 && (it.y < 0.22 * height || it.y > 0.80 * height) }
+        .joinToString("") { it.text }
 
 private class AdWait(val started: Double, var enteredAt: Double? = null, var scrollStartedAt: Double? = null, var returnRequestedAt: Double? = null) {
+    var scrollSeconds: Double = AD_SCROLL_SECONDS
+
     fun confirmEntry(lines: List<GameLine>, height: Int, now: Double): Boolean {
         if (enteredAt != null) return true
-        if (lines.any { it.score >= 0.85 && (it.y < 0.22 * height || it.y > 0.80 * height) && Regex("浏览30秒得奖励").containsMatchIn(it.text) }) {
+        val text = cornerText(lines, height)
+        // Product-browse countdown only advances while scrolling. Use the seconds on
+        // the banner plus the same grace as the fixed 30-second video.
+        val product = productBrowseAd.find(text)
+        if (product != null) {
+            val seconds = product.groupValues[1].toInt()
+            if (seconds !in 1..MAX_AD_COUNTDOWN_SECONDS) return false
+            scrollSeconds = seconds + AD_REWARD_GRACE_SECONDS
+            enteredAt = now
+            return true
+        }
+        if (fixedVideoAd.containsMatchIn(text)) {
+            scrollSeconds = AD_SCROLL_SECONDS
             enteredAt = now
             return true
         }
@@ -54,11 +77,9 @@ private class AdWait(val started: Double, var enteredAt: Double? = null, var scr
         if (scrollStartedAt == null) scrollStartedAt = now
     }
 
-    fun remaining(now: Double): Double? = scrollStartedAt?.let { max(0.0, it + AD_SCROLL_SECONDS - now) }
+    fun remaining(now: Double): Double? = scrollStartedAt?.let { max(0.0, it + scrollSeconds - now) }
 
-    fun rewardIssued(lines: List<GameLine>, height: Int) = lines.any {
-        it.score >= 0.85 && (it.y < 0.22 * height || it.y > 0.80 * height) && Regex("奖励了?已发放").containsMatchIn(it.text)
-    }
+    fun rewardIssued(lines: List<GameLine>, height: Int) = rewardIssuedText.containsMatchIn(cornerText(lines, height))
 
     fun closeAction(image: Mat, lines: List<GameLine>, now: Double): Triple<Int, Int, String>? {
         val left = remaining(now)
@@ -325,18 +346,18 @@ fun playGame(
                 }
                 adScroller = AdScroller(device, clock).also { it.start() }
                 adWait!!.startScrolling(clock.monotonic())
-                event("ad-scroll-start", mapOf("mode" to "continuous-up-down", "seconds" to AD_SCROLL_SECONDS))
+                event("ad-scroll-start", mapOf("mode" to "continuous-up-down", "seconds" to adWait!!.scrollSeconds))
                 clock.sleep(adWait!!.remaining(clock.monotonic()) ?: 0.0)
                 adScroller!!.stop()
                 adScroller!!.error?.let { throw RuntimeException("Ad scrolling failed: ${it.message}", it) }
-                event("ad-scroll-stop", mapOf("swipes" to adScroller!!.swipes, "reason" to "fixed-33-seconds-finished"))
+                event("ad-scroll-stop", mapOf("swipes" to adScroller!!.swipes, "reason" to "scroll-finished", "seconds" to adWait!!.scrollSeconds))
                 adScroller = null
                 val reward = device.screenshot()
                 Imgcodecs.imwrite(File(options.output, "latest.png").path, reward)
                 val rewardLines = reader.read(reward)
                 val rewardNow = clock.monotonic()
                 if (!adWait!!.rewardIssued(rewardLines, reward.rows())) {
-                    stop("Reward not confirmed after fixed 33-second ad browse", extra = mapOf("visible_text" to rewardLines.joinToString(" ") { it.text }))
+                    stop("Reward not confirmed after ${adWait!!.scrollSeconds}s ad browse", extra = mapOf("visible_text" to rewardLines.joinToString(" ") { it.text }))
                     reward.release(); mask.release(); stoppedByTime = false; break
                 }
                 val close = adWait!!.closeAction(reward, rewardLines, rewardNow)

@@ -12,6 +12,12 @@ import numpy as np
 AD_COUNTDOWN_SECONDS = 30.
 AD_REWARD_GRACE_SECONDS = 3.
 AD_SCROLL_SECONDS = AD_COUNTDOWN_SECONDS + AD_REWARD_GRACE_SECONDS
+# Same bound as the default ad wait. A misread countdown must not scroll longer than that.
+MAX_AD_COUNTDOWN_SECONDS = 180
+
+_PRODUCT_BROWSE_AD = re.compile(r"浏览或查看商品\s*(\d+)\s*秒\s*(?:得|的)\s*奖励")
+_FIXED_VIDEO_AD = re.compile(r"浏览\s*30\s*秒\s*得\s*奖励")
+_REWARD_ISSUED = re.compile(r"奖励了?\s*已发放|已获得奖励")
 
 
 def cross_candidates(image: np.ndarray, ad_corners: bool = False) -> list[tuple[float, int, int]]:
@@ -99,21 +105,41 @@ def revive_action(image: np.ndarray, lines: list[tuple[str, float, int, int]]) -
     return None
 
 
+def _corner_text(lines: list[tuple[str, float, int, int]], height: int) -> str:
+    parts = []
+    for text, confidence, _, y in lines:
+        if confidence >= .85 and (y < .22 * height or y > .80 * height):
+            parts.append(text)
+    return "".join(parts)
+
+
 @dataclass
 class AdWait:
     started: float
     entered_at: float | None = None
     scroll_started_at: float | None = None
     return_requested_at: float | None = None
+    scroll_seconds: float = AD_SCROLL_SECONDS
 
     def confirm_entry(self, lines: list[tuple[str, float, int, int]], height: int, now: float) -> bool:
         if self.entered_at is not None:
             return True
-        for text, confidence, _, y in lines:
-            corner = y < .22 * height or y > .80 * height
-            if confidence >= .85 and corner and re.search(r"\u6d4f\u89c830\u79d2\u5f97\u5956\u52b1", text):
-                self.entered_at = now
-                return True
+        text = _corner_text(lines, height)
+        # Product-browse ads only count time while the page is scrolled, and the
+        # banner shows that countdown. Scroll the shown seconds plus the same grace
+        # used for the fixed 30-second video, not a hardcoded 33 seconds.
+        product = _PRODUCT_BROWSE_AD.search(text)
+        if product:
+            seconds = int(product.group(1))
+            if not 1 <= seconds <= MAX_AD_COUNTDOWN_SECONDS:
+                return False
+            self.scroll_seconds = seconds + AD_REWARD_GRACE_SECONDS
+            self.entered_at = now
+            return True
+        if _FIXED_VIDEO_AD.search(text):
+            self.scroll_seconds = AD_SCROLL_SECONDS
+            self.entered_at = now
+            return True
         return False
 
     def start_scrolling(self, now: float) -> None:
@@ -125,14 +151,10 @@ class AdWait:
     def remaining(self, now: float) -> float | None:
         if self.scroll_started_at is None:
             return None
-        return max(0., self.scroll_started_at + AD_SCROLL_SECONDS - now)
+        return max(0., self.scroll_started_at + self.scroll_seconds - now)
 
     def reward_issued(self, lines: list[tuple[str, float, int, int]], height: int) -> bool:
-        for text, confidence, _, y in lines:
-            corner = y < .22 * height or y > .80 * height
-            if confidence >= .85 and corner and re.search(r"\u5956\u52b1\u4e86?\u5df2\u53d1\u653e", text):
-                return True
-        return False
+        return _REWARD_ISSUED.search(_corner_text(lines, height)) is not None
 
     def close_action(self, image: np.ndarray, lines: list[tuple[str, float, int, int]],
                      now: float) -> tuple[int, int, str] | None:

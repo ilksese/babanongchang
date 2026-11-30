@@ -19,7 +19,7 @@ from babanongchang.runtime import Clock, SYSTEM_CLOCK
 from babanongchang.nlgj.overlay import (
     coloured_stroke, dark_board, foreground_stable, held_coloured_stroke, tap_point,
 )
-from babanongchang.nlgj.popups import AD_SCROLL_SECONDS, AdWait, popup_action, revive_action, streak_action
+from babanongchang.nlgj.popups import AdWait, popup_action, revive_action, streak_action
 from babanongchang.nlgj.recognition import annotate, fit_board_crop, normalize, predict_removal, recognize, report
 from babanongchang.nlgj.verification import arrow_has_left, heart_count, heart_lost, white_board_background
 from babanongchang.logs import silent_log
@@ -159,14 +159,15 @@ def play(
                 ad_scroller = AdScroller(device, clock)
                 ad_scroller.start()
                 ad_wait.start_scrolling(clock.monotonic())
-                event("ad-scroll-start", mode="continuous-up-down", seconds=AD_SCROLL_SECONDS)
+                event("ad-scroll-start", mode="continuous-up-down", seconds=ad_wait.scroll_seconds)
                 clock.sleep(ad_wait.remaining(clock.monotonic()) or 0.)
                 ad_scroller.stop()
                 if isinstance(ad_scroller.error, KeyboardInterrupt):
                     raise ad_scroller.error
                 if ad_scroller.error is not None:
                     raise RuntimeError(f"Ad scrolling failed: {ad_scroller.error}")
-                event("ad-scroll-stop", swipes=ad_scroller.swipes, reason="fixed-33-seconds-finished")
+                event("ad-scroll-stop", swipes=ad_scroller.swipes, reason="scroll-finished",
+                      seconds=ad_wait.scroll_seconds)
                 ad_scroller = None
 
                 reward_image = device.screenshot()
@@ -175,7 +176,7 @@ def play(
                 reward_text = " ".join(line[0] for line in reward_lines)
                 now = clock.monotonic()
                 if not ad_wait.reward_issued(reward_lines, reward_image.shape[0]):
-                    stop("Reward not confirmed after fixed 33-second ad browse",
+                    stop(f"Reward not confirmed after {ad_wait.scroll_seconds:g}s ad browse",
                          visible_text=reward_text)
                     break
                 action = ad_wait.close_action(reward_image, reward_lines, now)
