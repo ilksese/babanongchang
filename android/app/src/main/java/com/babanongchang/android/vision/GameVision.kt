@@ -72,6 +72,115 @@ fun darkBoard(image: Mat, top: Double, bottom: Double, noTap: MutableList<IntArr
     return removeEdgeOverlays(mask, noTap)
 }
 
+// White JPEG noise on this board stays under 20. A hue gate cannot work: the
+// recolouring arrow changes continuously, and a screenshot is only one phase.
+private const val CHROMA_MIN = 24.0
+
+fun colouredStroke(image: Mat, top: Double, bottom: Double): Mat {
+    val channels = ArrayList<Mat>(3)
+    Core.split(image, channels)
+    val brightest = Mat()
+    Core.max(channels[0], channels[1], brightest)
+    Core.max(brightest, channels[2], brightest)
+    val darkest = Mat()
+    Core.min(channels[0], channels[1], darkest)
+    Core.min(darkest, channels[2], darkest)
+    val chroma = Mat()
+    Core.subtract(brightest, darkest, chroma)
+    val mask = Mat()
+    val bright = Mat()
+    Imgproc.threshold(chroma, mask, CHROMA_MIN - 1, 255.0, Imgproc.THRESH_BINARY)
+    Imgproc.threshold(brightest, bright, 79.0, 255.0, Imgproc.THRESH_BINARY)
+    Core.bitwise_and(mask, bright, mask)
+    channels.forEach { it.release() }
+    brightest.release(); darkest.release(); chroma.release(); bright.release()
+    val height = mask.rows()
+    val topRow = pyRound(height * top).coerceIn(0, height)
+    val bottomRow = pyRound(height * bottom).coerceIn(0, height)
+    if (topRow > 0) mask.rowRange(0, topRow).setTo(Scalar(0.0))
+    if (bottomRow < height) mask.rowRange(bottomRow, height).setTo(Scalar(0.0))
+    // Red and dark phases are already obstacles. Leaving them in this mask would
+    // make a departed coloured arrow look present whenever any dark stroke remains.
+    val dark = darkBoard(image, top, bottom)
+    val outside = Mat()
+    Core.bitwise_not(dark, outside)
+    Core.bitwise_and(mask, outside, mask)
+    dark.release(); outside.release()
+    return thinStrokes(mask)
+}
+
+fun heldColouredStroke(image: Mat, held: Mat?): Mat? {
+    if (held == null || !strokeStillThere(image, held)) return null
+    return held
+}
+
+fun strokeStillThere(image: Mat, stroke: Mat): Boolean {
+    if (image.size() != stroke.size()) return false
+    var darkened = 0
+    var total = 0
+    val channels = image.channels()
+    for (row in 0 until stroke.rows()) for (col in 0 until stroke.cols()) {
+        if (stroke.get(row, col)[0] == 0.0) continue
+        total += 1
+        val pixel = image.get(row, col)
+        var mn = 255
+        for (channel in 0 until channels) mn = min(mn, pixel[channel].toInt())
+        if (mn <= 235) darkened += 1
+    }
+    return darkened >= max(35, (0.4 * total).toInt())
+}
+
+fun foregroundStable(current: Mat, previous: Mat?): Boolean {
+    if (previous == null || current.size() != previous.size()) return false
+    val changed = Mat()
+    Core.compare(current, previous, changed, Core.CMP_NE)
+    val labels = Mat(); val stats = Mat(); val centroids = Mat()
+    val count = Imgproc.connectedComponentsWithStats(changed, labels, stats, centroids)
+    var big = 0
+    for (index in 1 until count) if (stat(stats, index, Imgproc.CC_STAT_AREA) >= 35) big += 1
+    changed.release(); labels.release(); stats.release(); centroids.release()
+    return big <= 1
+}
+
+private fun thinStrokes(mask: Mat): Mat {
+    val labels = Mat(); val stats = Mat(); val centroids = Mat()
+    val count = Imgproc.connectedComponentsWithStats(mask, labels, stats, centroids)
+    if (count <= 1) {
+        labels.release(); stats.release(); centroids.release()
+        return mask
+    }
+    for (index in 1 until count) {
+        if (stat(stats, index, Imgproc.CC_STAT_AREA) < 35) clearComponent(mask, labels, stats, index)
+    }
+    val distance = Mat()
+    Imgproc.distanceTransform(mask, distance, Imgproc.DIST_L2, 5)
+    val unit = mask.cols() / 720.0
+    for (index in 1 until count) {
+        if (stat(stats, index, Imgproc.CC_STAT_AREA) < 35) continue
+        val x = stat(stats, index, Imgproc.CC_STAT_LEFT).toInt()
+        val y = stat(stats, index, Imgproc.CC_STAT_TOP).toInt()
+        val boxWidth = stat(stats, index, Imgproc.CC_STAT_WIDTH).toInt()
+        val boxHeight = stat(stats, index, Imgproc.CC_STAT_HEIGHT).toInt()
+        var thick = 0.0
+        for (row in y until y + boxHeight) for (col in x until x + boxWidth) {
+            if (labelAt(labels, row, col) == index) thick = max(thick, distance.get(row, col)[0])
+        }
+        if (thick >= 8 * unit) clearComponent(mask, labels, stats, index)
+    }
+    labels.release(); stats.release(); centroids.release(); distance.release()
+    return mask
+}
+
+private fun clearComponent(mask: Mat, labels: Mat, stats: Mat, index: Int) {
+    val x = stat(stats, index, Imgproc.CC_STAT_LEFT).toInt()
+    val y = stat(stats, index, Imgproc.CC_STAT_TOP).toInt()
+    val boxWidth = stat(stats, index, Imgproc.CC_STAT_WIDTH).toInt()
+    val boxHeight = stat(stats, index, Imgproc.CC_STAT_HEIGHT).toInt()
+    for (row in y until y + boxHeight) for (col in x until x + boxWidth) {
+        if (labelAt(labels, row, col) == index) mask.put(row, col, 0.0)
+    }
+}
+
 fun removeEdgeOverlays(mask: Mat, noTap: MutableList<IntArray>?): Mat {
     val width = mask.cols()
     val unit = width / 720.0
@@ -160,19 +269,129 @@ fun arrowHasLeft(mask: Mat, original: Mat, count: Int, previousCount: Int, expec
     return count == previousCount - 1 && unchanged && overlap <= max(3, (0.01 * originalCount).toInt())
 }
 
-fun recognizeBoard(image: Mat, top: Double = 0.146, bottom: Double = 0.824): Board {
-    val normalized = normalizeWidth(image)
-    val height = normalized.rows()
-    val width = normalized.cols()
+fun fitBoardCrop(image: Mat, top: Double, bottom: Double): Pair<Double, Double> {
+    // A stroke that merely ends on the fixed crop line is complete. Expand only that
+    // edge, and only through white playfield rows. Header, toolbar, and screen-edge
+    // clips stay on the original crop so recognition still refuses them. The whole
+    // playfield is not a safe crop: icons in the white margin become arrows.
+    val normalized = if (image.cols() == 720) image else normalizeWidth(image)
+    try {
+        return fitNormalizedCrop(normalized, top, bottom)
+    } finally {
+        if (normalized !== image) normalized.release()
+    }
+}
+
+private fun fitNormalizedCrop(image: Mat, top: Double, bottom: Double): Pair<Double, Double> {
+    val height = image.rows()
+    val width = image.cols()
     val y0 = pyRound(height * top)
     val y1 = pyRound(height * bottom)
+    val span = playfieldSpan(image, y0, y1) ?: return top to bottom
+    val (p0, p1) = span
+    if (p0 >= y0 && p1 + 1 <= y1) return top to bottom
+    val spanTop = p0.toDouble() / height
+    val spanBottom = (p1 + 1).toDouble() / height
+    val dark = darkBoard(image, spanTop, spanBottom)
+    val colour = colouredStroke(image, spanTop, spanBottom)
+    val mask = Mat()
+    Core.bitwise_or(dark, colour, mask)
+    dark.release(); colour.release()
+    val labels = Mat()
+    val stats = Mat()
+    val centroids = Mat()
+    val count = Imgproc.connectedComponentsWithStats(mask, labels, stats, centroids)
+    var newY0 = y0
+    var newY1 = y1
+    var clipped = false
+    for (index in 1 until count) {
+        if (stat(stats, index, Imgproc.CC_STAT_AREA) < 35) continue
+        val x = stat(stats, index, Imgproc.CC_STAT_LEFT).toInt()
+        val y = stat(stats, index, Imgproc.CC_STAT_TOP).toInt()
+        val boxWidth = stat(stats, index, Imgproc.CC_STAT_WIDTH).toInt()
+        val boxHeight = stat(stats, index, Imgproc.CC_STAT_HEIGHT).toInt()
+        val touchesTop = y <= y0 + 1 && y0 + 1 < y + boxHeight
+        val touchesBottom = y < y1 && y + boxHeight >= y1 - 1
+        if (!touchesTop && !touchesBottom) continue
+        if (x <= 1 || x + boxWidth >= width - 1 || (touchesTop && y <= p0 + 1) || (touchesBottom && y + boxHeight >= p1)) {
+            clipped = true
+            break
+        }
+        if (touchesTop) newY0 = min(newY0, y - 2)
+        if (touchesBottom) newY1 = max(newY1, y + boxHeight + 2)
+    }
+    mask.release(); labels.release(); stats.release(); centroids.release()
+    if (clipped || newY0 >= newY1) return top to bottom
+    newY0 = max(newY0, p0)
+    newY1 = min(newY1, p1 + 1)
+    if (newY0 >= newY1) return top to bottom
+    return (if (newY0 == y0) top else newY0.toDouble() / height) to
+        (if (newY1 == y1) bottom else newY1.toDouble() / height)
+}
+
+private fun playfieldSpan(image: Mat, y0: Int, y1: Int): Pair<Int, Int>? {
+    val height = image.rows()
+    val width = image.cols()
+    val channels = image.channels()
+    val gutter = min(18, width)
+    val row = ByteArray(width * channels)
+    val rows = ArrayList<Int>()
+    for (y in 0 until height) {
+        image.get(y, 0, row)
+        var sideWhite = 0
+        var sideCount = 0
+        var fullWhite = 0
+        for (x in 0 until width) {
+            var minChannel = 255
+            for (c in 0 until channels) minChannel = min(minChannel, row[x * channels + c].toInt() and 0xff)
+            if (minChannel > 235) {
+                fullWhite += 1
+                if (x < gutter || x >= width - gutter) sideWhite += 1
+            }
+            if (x < gutter || x >= width - gutter) sideCount += 1
+        }
+        if (sideCount > 0 && sideWhite.toDouble() / sideCount >= 0.85 && fullWhite.toDouble() / width >= 0.15) {
+            rows += y
+        }
+    }
+    if (rows.isEmpty()) return null
+    val starts = ArrayList<Int>()
+    val ends = ArrayList<Int>()
+    starts += rows[0]
+    for (index in 1 until rows.size) {
+        if (rows[index] - rows[index - 1] > 8) {
+            ends += rows[index - 1]
+            starts += rows[index]
+        }
+    }
+    ends += rows.last()
+    val mid = (y0 + y1) / 2
+    for (index in starts.indices) {
+        if (starts[index] <= mid && mid <= ends[index]) return starts[index] to ends[index]
+    }
+    return null
+}
+
+fun recognizeBoard(image: Mat, top: Double = 0.146, bottom: Double = 0.824, extraMask: Mat? = null): Board {
+    val normalized = normalizeWidth(image)
+    val fitted = fitBoardCrop(normalized, top, bottom)
+    val cropTop = fitted.first
+    val cropBottom = fitted.second
+    val height = normalized.rows()
+    val width = normalized.cols()
+    val y0 = pyRound(height * cropTop)
+    val y1 = pyRound(height * cropBottom)
     val empty = Mat.zeros(height, width, CvType.CV_32S)
     val board = Board(normalized, empty)
-    if (!whiteBoardBackground(normalized, top, bottom)) {
+    if (!whiteBoardBackground(normalized, cropTop, cropBottom)) {
         board.reason = "Board is dimmed/covered or not on a white game screen"
         return board
     }
-    val mask = darkBoard(normalized, top, bottom, board.noTap)
+    val mask = darkBoard(normalized, cropTop, cropBottom, board.noTap)
+    val colour = colouredStroke(normalized, cropTop, cropBottom)
+    Core.bitwise_or(mask, colour, mask)
+    colour.release()
+    if (extraMask != null && extraMask.size() == mask.size()) Core.bitwise_or(mask, extraMask, mask)
     val labels = Mat(); val stats = Mat(); val centroids = Mat()
     val count = Imgproc.connectedComponentsWithStats(mask, labels, stats, centroids)
     val expected = (1 until count).filter { stat(stats, it, Imgproc.CC_STAT_AREA) >= 35 }.toSet()

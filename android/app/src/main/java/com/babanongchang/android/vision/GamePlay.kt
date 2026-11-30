@@ -208,6 +208,7 @@ fun playGame(
     var pendingMask: Mat? = null
     var pendingAfter: Mat? = null
     var previousMask: Mat? = null
+    var heldStroke: Mat? = null
     var pendingSince = 0.0
     var lastLevel: Int? = null
     var levelActive = false
@@ -244,11 +245,12 @@ fun playGame(
             if (previousShot != null && previousShot !== predicted?.image && previousShot !== image) previousShot!!.release()
             previousShot = image
             Imgcodecs.imwrite(File(options.output, "latest.png").path, image)
-            val mask = darkBoard(image, options.boardTop, options.boardBottom)
-            val stable = previousMask?.let { differenceCount(mask, it) <= 2 } == true
+            val crop = fitBoardCrop(image, options.boardTop, options.boardBottom)
+            val mask = darkBoard(image, crop.first, crop.second)
+            val stable = foregroundStable(mask, previousMask)
             previousMask?.release()
             previousMask = mask.clone()
-            val backgroundReady = whiteBoardBackground(image, options.boardTop, options.boardBottom)
+            val backgroundReady = whiteBoardBackground(image, crop.first, crop.second)
             val reusePrediction = adWait == null && predicted != null && pendingAfter != null &&
                 differenceCount(mask, pendingAfter!!) == 0 && backgroundReady
             if (!reusePrediction && adWait == null && pending != null && backgroundReady && clock.monotonic() - pendingSince < 5) {
@@ -268,7 +270,23 @@ fun playGame(
             } else if (adWait != null && !(backgroundReady && heartCount(image) > 0)) {
                 Board(image, Mat.zeros(mask.size(), CvType.CV_32S), reason = "Ad")
             } else {
-                recognizeBoard(image, options.boardTop, options.boardBottom)
+                val sample = if (image.cols() == 720) image else normalizeWidth(image)
+                val seen = colouredStroke(sample, crop.first, crop.second)
+                val extra = if (Core.countNonZero(seen) >= 35) {
+                    heldStroke?.let { if (it !== seen) it.release() }
+                    heldStroke = seen
+                    null
+                } else {
+                    val held = heldColouredStroke(sample, heldStroke)
+                    if (held == null) {
+                        heldStroke?.release()
+                        heldStroke = null
+                    }
+                    seen.release()
+                    held
+                }
+                if (sample !== image) sample.release()
+                recognizeBoard(image, crop.first, crop.second, extra)
             }
             if (adWait != null) {
                 val needsOcr = adWait!!.enteredAt == null || adWait!!.returnRequestedAt != null
@@ -288,6 +306,7 @@ fun playGame(
                     pendingAfter?.release(); pendingAfter = null
                     fastRoundCount = null; fastNoProgress = 0; predicted = null
                     previousMask?.release(); previousMask = null
+                    heldStroke?.release(); heldStroke = null
                     lastAction = clock.monotonic()
                     mask.release(); continue
                 }
@@ -537,10 +556,12 @@ fun playGame(
                     recentOps.clear()
                     levelActive = false; won = false; lastCount = null; fastRoundCount = null; fastNoProgress = 0
                     lastHearts = null; pending = null; predicted = null
+                    heldStroke?.release(); heldStroke = null
                 }
                 if (won && action.reason in advance) {
                     levelActive = false; won = false; lastCount = null; fastRoundCount = null; fastNoProgress = 0
                     lastHearts = null; pending = null; predicted = null; nextLevelReadyAt = null
+                    heldStroke?.release(); heldStroke = null
                     recentOps.clear()
                 }
                 lastAction = clock.monotonic()

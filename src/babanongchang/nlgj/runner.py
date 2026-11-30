@@ -16,9 +16,11 @@ from babanongchang.nlgj.fast import fast_sequence, tap_sequence
 from babanongchang.nlgj.models import Board
 from babanongchang.nlgj.options import GameOptions
 from babanongchang.runtime import Clock, SYSTEM_CLOCK
-from babanongchang.nlgj.overlay import dark_board, tap_point
+from babanongchang.nlgj.overlay import (
+    coloured_stroke, dark_board, foreground_stable, held_coloured_stroke, tap_point,
+)
 from babanongchang.nlgj.popups import AD_SCROLL_SECONDS, AdWait, popup_action, revive_action, streak_action
-from babanongchang.nlgj.recognition import annotate, predict_removal, recognize, report
+from babanongchang.nlgj.recognition import annotate, fit_board_crop, normalize, predict_removal, recognize, report
 from babanongchang.nlgj.verification import arrow_has_left, heart_count, heart_lost, white_board_background
 from babanongchang.logs import silent_log
 
@@ -51,6 +53,7 @@ def play(
     pending_after = None
     previous_mask = None
     pending_since = 0.
+    held_stroke = None
     last_level = None
     level_active = False
     won = False
@@ -83,10 +86,11 @@ def play(
         while options.target is not None or clock.monotonic() < deadline or ad_wait is not None:
             image = device.screenshot()
             cv2.imwrite(str(out / "latest.png"), image)
-            mask = dark_board(image, options.board_top, options.board_bottom)
-            stable = previous_mask is not None and np.count_nonzero(mask != previous_mask) <= 2
+            top, bottom = fit_board_crop(image, options.board_top, options.board_bottom)
+            mask = dark_board(image, top, bottom)
+            stable = foreground_stable(mask, previous_mask)
             previous_mask = mask.copy()
-            background_ready = white_board_background(image, options.board_top, options.board_bottom)
+            background_ready = white_board_background(image, top, bottom)
             if (ad_wait is None and predicted_board is not None and pending_after is not None
                     and np.array_equal(mask, pending_after) and background_ready):
                 # Reuse geometry only when every remaining foreground pixel is unchanged.
@@ -102,7 +106,18 @@ def play(
             elif ad_wait is not None and not (background_ready and heart_count(image)):
                 board = Board(image, np.zeros(mask.shape, np.int32), {}, {}, [], reason="Ad")
             else:
-                board = recognize(image, options.board_top, options.board_bottom)
+                # Consecutive colours are too close to diff. Hold the last saturated
+                # silhouette so a pale phase does not drop the arrow or tear its head.
+                frame = image if image.shape[1] == 720 else normalize(image)
+                seen = coloured_stroke(frame, top, bottom)
+                if np.count_nonzero(seen) >= 35:
+                    held_stroke = seen
+                    extra = None
+                else:
+                    extra = held_coloured_stroke(frame, held_stroke)
+                    if extra is None:
+                        held_stroke = None
+                board = recognize(image, top, bottom, extra)
             if ad_wait is not None:
                 needs_ocr = ad_wait.entered_at is None or ad_wait.return_requested_at is not None
                 lines = reader.read(image) if needs_ocr else []
@@ -125,6 +140,7 @@ def play(
                     fast_no_progress = 0
                     predicted_board = None
                     previous_mask = None
+                    held_stroke = None
                     last_action = clock.monotonic()
                     continue
                 now = clock.monotonic()
@@ -370,6 +386,7 @@ def play(
                     last_hearts = None
                     pending = None
                     predicted_board = None
+                    held_stroke = None
                 if won and reason in ("\u4e0b\u4e00\u5173", "\u4e0b\u4e00\u5173\u5361", "\u7ee7\u7eed\u6311\u6218"):
                     level_active = False
                     won = False
@@ -379,6 +396,7 @@ def play(
                     last_hearts = None
                     pending = None
                     predicted_board = None
+                    held_stroke = None
                     next_level_ready_at = None
                     recent_ops.clear()
                 last_action = clock.monotonic()

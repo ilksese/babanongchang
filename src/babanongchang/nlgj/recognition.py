@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from babanongchang.nlgj.models import DIRECTIONS, Arrow, Board
-from babanongchang.nlgj.overlay import dark_board
+from babanongchang.nlgj.overlay import coloured_stroke, dark_board
 from babanongchang.nlgj.verification import white_board_background
 
 
@@ -62,8 +62,76 @@ def predict_removal(board: Board, label: int) -> Board:
                  reason="" if arrows else "No arrows", no_tap=board.no_tap)
 
 
-def recognize(image: np.ndarray, top: float = .146, bottom: float = .824) -> Board:
+def fit_board_crop(image: np.ndarray, top: float, bottom: float) -> tuple[float, float]:
+    """Include an arrow cut by the configured crop when it still lies on the white playfield.
+
+    The crop is a fixed screen ratio. A stroke that merely ends on that line is complete,
+    but the touch check treats it as clipped. Expand only that edge, and only through
+    white playfield rows. A stroke that runs into the header, toolbar, or screen edge
+    is actually clipped, so the original crop is kept and recognition still refuses it.
+    Expanding to the whole playfield is wrong: icons in the white margin become arrows.
+    """
     image = normalize(image)
+    height, width = image.shape[:2]
+    y0, y1 = round(height * top), round(height * bottom)
+    span = _playfield_span(image, y0, y1)
+    if span is None:
+        return top, bottom
+    p0, p1 = span
+    if p0 >= y0 and p1 + 1 <= y1:
+        return top, bottom
+    span_top, span_bottom = p0 / height, (p1 + 1) / height
+    mask = cv2.bitwise_or(dark_board(image, span_top, span_bottom),
+                          coloured_stroke(image, span_top, span_bottom))
+    count, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    new_y0, new_y1 = y0, y1
+    for index in range(1, count):
+        x, y, box_width, box_height, area = stats[index]
+        if area < 35:
+            continue
+        touches_top = y <= y0 + 1 < y + box_height
+        touches_bottom = y < y1 and y + box_height >= y1 - 1
+        if not touches_top and not touches_bottom:
+            continue
+        if (x <= 1 or x + box_width >= width - 1
+                or (touches_top and y <= p0 + 1)
+                or (touches_bottom and y + box_height >= p1)):
+            return top, bottom
+        if touches_top:
+            new_y0 = min(new_y0, int(y) - 2)
+        if touches_bottom:
+            new_y1 = max(new_y1, int(y + box_height) + 2)
+    new_y0 = max(new_y0, p0)
+    new_y1 = min(new_y1, p1 + 1)
+    if new_y0 >= new_y1:
+        return top, bottom
+    return (top if new_y0 == y0 else new_y0 / height,
+            bottom if new_y1 == y1 else new_y1 / height)
+
+
+def _playfield_span(image: np.ndarray, y0: int, y1: int) -> tuple[int, int] | None:
+    height, width = image.shape[:2]
+    bright = np.min(image, axis=2) > 235
+    gutter = np.r_[0:min(18, width), max(0, width - 18):width]
+    side = bright[:, gutter].mean(axis=1)
+    full = bright.mean(axis=1)
+    rows = np.nonzero((side >= .85) & (full >= .15))[0]
+    if len(rows) == 0:
+        return None
+    breaks = np.where(np.diff(rows) > 8)[0]
+    starts = np.r_[rows[0], rows[breaks + 1]]
+    ends = np.r_[rows[breaks], rows[-1]]
+    mid = (y0 + y1) // 2
+    for start, end in zip(starts, ends):
+        if start <= mid <= end:
+            return int(start), int(end)
+    return None
+
+
+def recognize(image: np.ndarray, top: float = .146, bottom: float = .824,
+              extra_mask: np.ndarray | None = None) -> Board:
+    image = normalize(image)
+    top, bottom = fit_board_crop(image, top, bottom)
     h, w = image.shape[:2]
     y0, y1 = round(h * top), round(h * bottom)
     empty = np.zeros((h, w), np.int32)
@@ -72,8 +140,12 @@ def recognize(image: np.ndarray, top: float = .146, bottom: float = .824) -> Boa
         board.reason = "Board is dimmed/covered or not on a white game screen"
         return board
 
-    # Keep all dark obstacles, even when their arrowheads cannot be recognized.
-    mask = dark_board(image, top, bottom, board.no_tap)
+    # Keep dark obstacles and the recolouring arrow's current hue. A pale phase
+    # is supplied by the caller as the last saturated silhouette.
+    mask = cv2.bitwise_or(dark_board(image, top, bottom, board.no_tap),
+                          coloured_stroke(image, top, bottom))
+    if extra_mask is not None and extra_mask.shape == mask.shape:
+        mask = cv2.bitwise_or(mask, extra_mask)
     count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
     expected = {i for i in range(1, count) if stats[i, cv2.CC_STAT_AREA] >= 35}
     board.labels = labels
