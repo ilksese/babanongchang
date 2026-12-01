@@ -517,7 +517,7 @@ def create_app(desk: Desk) -> Flask:
         adb = body.get("adb", "adb")
         if not isinstance(serial, str) or not serial:
             raise DeskError("请选择一台已授权且空闲的设备。")
-        if plus not in (9, 3, 2) or type(plus) is not int:
+        if type(plus) is not int or not 1 <= plus <= 20:
             raise DeskError("关卡增量不正确")
         if not isinstance(adb, str) or not adb.strip():
             raise DeskError("ADB 命令或路径不正确")

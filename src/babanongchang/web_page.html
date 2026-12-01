@@ -339,7 +339,7 @@
           }
           if (feature.key === "nlgj" && field.key === "target") {
             const $capsules = $("<div>", { class: "d-flex flex-wrap gap-2 mt-2" });
-            for (const plus of [9, 3, 2]) {
+            for (let plus = 20; plus >= 1; plus -= 1) {
               const selected = state.targetPlus === plus;
               $("<button>", {
                 type: "button",
