@@ -155,7 +155,7 @@ class MainActivity : Activity() {
         }
         button(advanced, "单次施肥验证") { FarmAccessibilityService.connected?.showSingleAttempt() }
         text(layout, "使用须知", 18f, true)
-        text(layout, "连续施肥会消耗肥料；游戏可能观看广告或使用已有金币、体力。已发出的手势无法撤销，结束后请检查目标应用。", 14f)
+        text(layout, "支付宝 - 施肥会消耗肥料；游戏可能观看广告或使用已有金币、体力。已发出的手势无法撤销，结束后请检查目标应用。", 14f)
         text(layout, "本机离线运行 · 无网络权限\n截图与日志仅保存在手机，手动导出时才写入你选择的位置。", 14f)
         val scroll = ScrollView(this).apply { id = R.id.home_scroll; setBackgroundColor(FarmUi.background); isFillViewport = true; addView(layout) }
         scroll.setOnApplyWindowInsetsListener { view, insets ->

@@ -21,14 +21,8 @@
 <body class="bg-body-tertiary">
   <header class="navbar navbar-dark navbar-farm">
     <div class="container-fluid py-2">
-      <div>
-        <h1 class="h3 mb-1">芭芭农场作业台</h1>
-        <p class="mb-0 text-white-50">选择一台设备开始作业；其他设备可以同时运行。</p>
-      </div>
-      <div class="text-end">
-        <strong id="status-title" class="d-block">检测设备</strong>
-        <span id="status-detail" class="text-white-50">正在读取 ADB 设备…</span>
-      </div>
+      <h1 class="h4 mb-0">芭芭农场作业台</h1>
+      <strong id="status-title">检测设备</strong>
     </div>
   </header>
   <div id="banner" class="alert alert-danger rounded-0 mb-0 d-none" role="alert"></div>
@@ -53,22 +47,12 @@
         </nav>
       </div>
       <div class="col-lg-7 d-flex flex-column gap-3">
-        <section class="card">
-          <div class="card-body d-flex justify-content-between align-items-start gap-3">
-            <div>
-              <h2 id="feature-title" class="h5"></h2>
-              <p id="feature-description" class="text-secondary mb-0"></p>
-            </div>
-            <div class="d-flex gap-2 flex-shrink-0">
-              <button id="advanced" class="btn btn-outline-secondary" type="button">显示高级参数</button>
-              <button id="reset" class="btn btn-outline-secondary" type="button">恢复默认值</button>
-            </div>
-          </div>
-        </section>
         <form id="fields" class="card card-body gap-3"></form>
-        <div class="d-flex gap-2">
+        <div class="d-flex flex-wrap gap-2">
           <button id="start" class="btn btn-warning fw-semibold" type="button" disabled>开始作业</button>
           <button id="stop" class="btn btn-outline-danger" type="button" disabled>停止</button>
+          <button id="advanced" class="btn btn-outline-secondary" type="button">显示高级参数</button>
+          <button id="reset" class="btn btn-outline-secondary" type="button">恢复默认值</button>
         </div>
         <section class="card">
           <div class="card-body d-flex flex-column gap-2">
@@ -78,17 +62,13 @@
                 <div id="progress" class="progress-bar bg-success" role="progressbar" style="width: 0%" aria-valuemin="0"></div>
               </div>
             </div>
-            <div class="d-flex justify-content-between align-items-center gap-2">
-              <h2 id="log-title" class="h6 mb-0">本次运行日志</h2>
-              <div class="d-flex align-items-center gap-3">
-                <div class="form-check form-switch mb-0">
-                  <input id="log-enabled" class="form-check-input" type="checkbox">
-                  <label class="form-check-label" for="log-enabled">记录日志</label>
-                </div>
-                <button id="copy-log" class="btn btn-sm btn-outline-secondary" type="button">复制日志</button>
+            <div class="d-flex justify-content-end align-items-center gap-3">
+              <div class="form-check form-switch mb-0">
+                <input id="log-enabled" class="form-check-input" type="checkbox">
+                <label class="form-check-label" for="log-enabled">记录日志</label>
               </div>
+              <button id="copy-log" class="btn btn-sm btn-outline-secondary" type="button">复制日志</button>
             </div>
-            <p id="log-hint" class="form-text mb-0"></p>
             <pre id="log" class="bg-dark text-light rounded p-3 mb-0 overflow-auto"></pre>
           </div>
         </section>
@@ -111,8 +91,7 @@
             <label class="form-label" for="ocr-timeout">识别超时（毫秒）</label>
             <input id="ocr-timeout" class="form-control" type="text">
           </div>
-          <p id="ocr-path" class="text-secondary"></p>
-          <p class="text-secondary mb-0">正在运行的任务不会改变；下一次开始的设备会使用这份配置。</p>
+          <p id="ocr-path" class="text-secondary mb-0"></p>
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" type="button" data-bs-dismiss="modal">取消</button>
@@ -297,14 +276,16 @@
         const hidden = fieldHidden(feature, field, values);
         const $field = $input.closest(".field");
         $field.prop("hidden", hidden);
-        $field.next(".hint").prop("hidden", hidden);
+        syncFormShell();
       }
+    }
+
+    function syncFormShell() {
+      $("#fields").prop("hidden", $("#fields .field").filter((_, el) => !el.hidden).length === 0);
     }
 
     function renderFields() {
       const feature = currentFeature();
-      $("#feature-title").text(feature.title);
-      $("#feature-description").text(feature.description);
       $("#advanced").prop("hidden", !feature.fields.some((field) => field.advanced));
       const $form = $("#fields").empty();
       const values = state.values[feature.key];
@@ -348,25 +329,13 @@
               }).attr("data-plus", plus).appendTo($capsules);
             }
             $control.append($capsules);
-            $("<p>", {
-              id: "target-plus-hint",
-              class: "form-text text-secondary mb-0",
-              hidden: state.targetPlus == null,
-              text: state.targetPlus == null ? "" : `开始时识别当前关卡，目标为当前关卡 +${state.targetPlus}`,
-            }).appendTo($control);
           }
           $field.append($label, $control);
         }
         $input.attr("data-key", field.key);
         $field.prop("hidden", hidden).appendTo($form);
-        if (field.kind === "directory") {
-          $("<p>", {
-            class: "hint form-text text-secondary mb-0",
-            text: "网页不能弹出系统目录选择，请填写路径。",
-            hidden,
-          }).appendTo($form);
-        }
       }
+      syncFormShell();
       syncFormEnabled();
       paintSettingsErrors();
       paintOutputConflict();
@@ -464,10 +433,8 @@
       state.selected = payload.selected;
       state.logEnabled = payload.log_enabled === true;
       $("#status-title").text(payload.header.title);
-      $("#status-detail").text(payload.header.detail);
       $("#refresh").prop("disabled", payload.discovering === true);
       $("#log-enabled").prop("checked", state.logEnabled);
-      $("#log-title").text(payload.log_title);
       const progress = payload.progress;
       $("#progress-wrap").prop("hidden", !progress);
       if (progress) {
@@ -699,9 +666,6 @@
         const selected = state.targetPlus === Number($(this).attr("data-plus"));
         $(this).toggleClass("btn-warning", selected).toggleClass("btn-outline-secondary", !selected);
       });
-      $("#target-plus-hint").prop("hidden", state.targetPlus == null).text(
-        state.targetPlus == null ? "" : `开始时识别当前关卡，目标为当前关卡 +${state.targetPlus}`,
-      );
     }
 
     async function resolveTargetPlus(serial, featureKey, values) {
@@ -801,7 +765,6 @@
     async function boot() {
       state.schema = await api("/api/schema");
       state.outputConflictText = state.schema.nlgj_output_conflict || "";
-      $("#log-hint").text(`默认关闭。打开后，下一次运行才在这里显示，并追加写入 ${state.schema.log_file}。`);
       state.values = valuesForDevice(null);
       renderFeatures();
       renderFields();

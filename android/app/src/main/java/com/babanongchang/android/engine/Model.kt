@@ -203,7 +203,7 @@ fun parseRun(module: String, options: String, taobaoMinScore: Double = FarmOptio
     flags.remove("nlgj")
     if ((module == "games") != nlgj) throw IllegalArgumentException("游戏请使用 games --nlgj")
     val known = setOf(
-        "threshold", "browse-seconds", "max-clicks", "levels", "target", "max-minutes", "mode",
+        "browse-seconds", "max-clicks", "levels", "target", "max-minutes", "mode",
         "delay", "idle-timeout", "max-restarts", "streak-policy", "no-revive-ads", "ad-timeout",
         "board-top", "board-bottom", "output", "dry-run",
     )
@@ -244,7 +244,6 @@ fun parseRun(module: String, options: String, taobaoMinScore: Double = FarmOptio
     }
     if (module !in FARM_MODULES) throw IllegalArgumentException("未知农场功能：$module")
     return RunRequest.Farm(module, FarmOptions(
-        threshold = integer("threshold") ?: defaults.threshold,
         browseSeconds = number("browse-seconds") ?: defaults.browseSeconds,
         maxClicks = integer("max-clicks"),
         taobaoMinScore = taobaoMinScore,

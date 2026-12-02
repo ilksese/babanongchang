@@ -8,12 +8,11 @@ object FeatureSettings {
         fun valid(value: String): Boolean = (optional && value.isBlank()) ||
             (value.toDoubleOrNull()?.let { it.isFinite() && it in min..max && (decimal || value.toIntOrNull() != null) } == true)
     }
-    private val threshold = Number("threshold", "停止施肥的肥料余额", "600")
     private val clicks = Number("max-clicks", "最多施肥次数（留空不限）", "", 1.0, optional = true)
     private val browse = Number("browse-seconds", "浏览时长（秒，至少 15）", "18", 15.0, decimal = true)
     fun numbers(index: Int): List<Number> = when (index) {
-        0 -> listOf(threshold, clicks, browse)
-        1 -> listOf(threshold, clicks)
+        0 -> listOf(clicks, browse)
+        1 -> listOf(clicks)
         2, 3 -> listOf(browse)
         5 -> listOf(
             Number("target", "目标关卡（留空不指定）", "", 1.0, optional = true),

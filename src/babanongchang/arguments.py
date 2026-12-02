@@ -20,8 +20,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--nlgj", action="store_true", help="games 模块：挪了个箭，默认最多通关 3 次或运行 15 分钟")
     add_arguments(parser)
     defaults = FarmOptions()
-    parser.add_argument("--threshold", type=int, default=defaults.threshold,
-                        help=f"停止施肥的余额阈值（默认：{defaults.threshold}）")
     parser.add_argument("--browse-seconds", type=float, default=defaults.browse_seconds,
                         help=f"浏览奖励页面的往复滑动秒数（默认：{defaults.browse_seconds:g}）")
     parser.add_argument("--max-clicks", type=int, help="最多点击几次施肥；用于小范围测试")
@@ -38,7 +36,11 @@ def parse_arguments(parser: argparse.ArgumentParser, argv: Sequence[str]) -> arg
 
 
 def farm_options(args: argparse.Namespace, *, taobao_min_score: float = FarmOptions.taobao_min_score) -> FarmOptions:
-    return FarmOptions(args.threshold, args.browse_seconds, args.max_clicks, taobao_min_score)
+    return FarmOptions(
+        browse_seconds=args.browse_seconds,
+        max_clicks=args.max_clicks,
+        taobao_min_score=taobao_min_score,
+    )
 
 
 def game_options(parser: argparse.ArgumentParser, args: argparse.Namespace) -> GameOptions:

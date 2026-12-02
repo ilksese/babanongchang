@@ -44,13 +44,12 @@ class FeatureSpec:
 
 
 COMMON = (
-    FieldSpec("threshold", "停止施肥的肥料余额", str(FarmOptions.threshold), "int", 0),
     FieldSpec("browse_seconds", "浏览时长（秒）", f"{FarmOptions.browse_seconds:g}", minimum=MIN_BROWSE_SECONDS),
-    FieldSpec("max_clicks", "最多施肥次数（留空不限）", "", "optional_int", 1),
+    FieldSpec("max_clicks", "最多施肥次数", "", "optional_int", 1),
 )
 
 NLGJ_FIELDS = (
-    FieldSpec("target", "目标关卡（留空按次数）", "", "optional_int", 1),
+    FieldSpec("target", "目标关卡", "", "optional_int", 1),
     FieldSpec("levels", "通关次数", str(GameOptions.levels), "int", 0),
     FieldSpec("max_minutes", "最长运行时间（分钟）", f"{GameOptions.max_minutes:g}", minimum=0.01),
     FieldSpec("mode", "点击模式", GameOptions.mode, "choice", options=("safe", "fast")),
@@ -69,10 +68,10 @@ NLGJ_FIELDS = (
 
 FEATURES = (
     FeatureSpec("all", "一键照料", "按安装情况依次照料支付宝与淘宝农场", COMMON),
-    FeatureSpec("fertilize", "连续施肥", "施肥至余额阈值或达到次数限制", (COMMON[0], COMMON[2])),
-    FeatureSpec("goods", "逛农货", "浏览农货页面并领取奖励", (COMMON[1],)),
-    FeatureSpec("tasks", "领取任务", "识别并完成支付宝农场任务", (COMMON[1],)),
-    FeatureSpec("taobao", "淘宝农场", "执行淘宝芭芭农场流程"),
+    FeatureSpec("fertilize", "支付宝 - 施肥", "施肥至余额 600 或达到次数限制", (COMMON[1],)),
+    FeatureSpec("goods", "逛农货", "浏览农货页面并领取奖励", (COMMON[0],)),
+    FeatureSpec("tasks", "支付宝 - 农场", "识别并完成支付宝农场任务", (COMMON[0],)),
+    FeatureSpec("taobao", "淘宝 - 农场", "执行淘宝芭芭农场流程"),
     FeatureSpec("nlgj", "挪了个箭", "识别设备上的棋盘并自动闯关", NLGJ_FIELDS),
 )
 FEATURE_BY_KEY = {feature.key: feature for feature in FEATURES}
